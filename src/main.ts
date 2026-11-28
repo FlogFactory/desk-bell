@@ -54,8 +54,11 @@ async function boot() {
   const root = await tgpu.init();
   const context = root.configureContext({ canvas, alphaMode: 'opaque' });
   const format = navigator.gpu.getPreferredCanvasFormat();
-  const [atlas, bump] = await Promise.all([makeGlyphAtlas(), makeBrassBump()]);
-  const r = createRenderer(root, context, format, atlas, bump);
+  // phones: fewer pixels, a smaller texture and a lighter bake, so it stays smooth
+  const mobile =
+    matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) < 700;
+  const [atlas, bump] = await Promise.all([makeGlyphAtlas(), makeBrassBump(mobile ? 1024 : 2048)]);
+  const r = createRenderer(root, context, format, atlas, bump, { photons: mobile ? 1536 : 3072 });
 
   const audio = new BellAudio();
   const counter = new FlipCounter();
@@ -125,7 +128,7 @@ async function boot() {
 
   function applySceneSize() {
     const pixels = canvasW * canvasH;
-    const budget = 4.6e6;
+    const budget = mobile ? 1.5e6 : 4.6e6;
     const s = Math.min(1, Math.sqrt(budget / pixels));
     ssaa = s * renderScale;
     const w = Math.max(2, Math.round(canvasW * ssaa));
@@ -190,7 +193,8 @@ async function boot() {
     const key = Math.round(aspect * 200);
     const hit = fitCache.get(key);
     if (hit) return hit;
-    const tanHalf = Math.min(0.85, Math.max(0.34, 0.34 * Math.sqrt(1.78 / aspect)));
+    // tall windows: a wider lens and a closer camera, so the bell isn't dwarfed by the counter
+    const tanHalf = Math.min(1.0, Math.max(0.34, 0.34 * Math.pow(1.78 / aspect, 0.9)));
     let oy = 1.8;
     let D = 5;
     const aimZ = -1.5;
@@ -270,7 +274,12 @@ async function boot() {
     const { o, d: dir } = rayAt(clientX, clientY);
     // generous ellipsoid around the bell body
     const c = [0, 0.72, 0];
-    const s = [1.25, 0.95, 1.25];
+    // keep a thumb-sized target even when the bell is small on screen
+    const dist = Math.hypot(o[0] - c[0], o[1] - c[1], o[2] - c[2]);
+    const camNow = camera();
+    const radiusPx = (1.2 / dist / camNow.tanHalf) * (canvas.getBoundingClientRect().height / 2);
+    const grow = Math.min(2.2, Math.max(1, 34 / radiusPx));
+    const s = [1.25 * grow, 0.95 * grow, 1.25 * grow];
     const oc = [0, 1, 2].map((i) => (o[i] - c[i]) / s[i]);
     const dd = [0, 1, 2].map((i) => dir[i] / s[i]);
     const a = dd[0] ** 2 + dd[1] ** 2 + dd[2] ** 2;
@@ -290,6 +299,7 @@ async function boot() {
     heldSince = now;
     releasePending = false;
     audio.press();
+    navigator.vibrate?.(8); // a small tap on phones that support it
     dirty = true;
   }
   function pressUp() {
@@ -487,7 +497,7 @@ async function boot() {
       fastFrames++;
       slowFrames = Math.max(0, slowFrames - 1);
     }
-    if (slowFrames > 12 && renderScale > 0.7) {
+    if (slowFrames > 12 && renderScale > (mobile ? 0.5 : 0.7)) {
       renderScale *= 0.85;
       slowFrames = 0;
       applySceneSize();
@@ -554,7 +564,7 @@ async function boot() {
       cocScale: sceneH / 1080,
       hover,
       flipping: busy ? 1 : 0,
-      aaSamples: settling ? 36 : 8,
+      aaSamples: settling ? (mobile ? 16 : 36) : mobile ? 4 : 8,
       spotIn: 0.27, // ~90% sharp: a hair of feather at the rim
       spotOut: 0.33,
       spot2Pos: d.vec3f(lamp[0], lamp[1], lamp[2]),

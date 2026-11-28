@@ -1,5 +1,5 @@
 import tgpu, { common, d, std } from 'typegpu';
-import { BUMP_SIZE, BUMP_TILE } from './bump';
+import { BUMP_TILE } from './bump';
 
 /* -------------------------------------------------------------------------- */
 /*  Scene constants (world units: the bell base has a radius of ~1.1)          */
@@ -27,7 +27,6 @@ export const GLYPH_CELL_W = 512;
 // Caustics: baked once at start-up. Photons from the lamp bounce off the resting brass onto a floor grid.
 const CAU_N = 512; // grid resolution
 const CAU_R = 5.0; // grid covers [-R, R] on the floor around the bell
-const CAU_PH = 3072; // photons per side
 const CAU_FIX = 256; // fixed-point scale for atomic accumulation
 const CAU_PLANE_Y = 3.0;
 const CAU_EMIT = 1.7; // half-size of the emitting square above the bell
@@ -250,7 +249,9 @@ export function createRenderer(
   presentationFormat: GPUTextureFormat,
   glyphAtlas: ImageBitmap,
   bumpMap: ImageBitmap,
+  opts: { photons: number },
 ) {
+  const CAU_PH = opts.photons; // photons per side (fewer on phones)
   const frame = root.createUniform(Frame);
 
   // glyph atlas ---------------------------------------------------------------
@@ -585,7 +586,7 @@ export function createRenderer(
   /** Triplanar bump: perturb the surface normal with the baked brass micro-surface. */
   const bumpNormal = (p: d.v3f, n: d.v3f, strength: number, fp: number) => {
     'use gpu';
-    const lod = std.max(std.log2(std.max(fp * (BUMP_SIZE / BUMP_TILE), 1)) - 0.25, 0);
+    const lod = std.max(std.log2(std.max(fp * (bumpMap.width / BUMP_TILE), 1)) - 0.25, 0);
     const w = std.pow(std.abs(n), d.vec3f(4));
     const ws = w / (w.x + w.y + w.z);
     const sy = std.textureSampleLevel(bumpView.$, bumpSampler.$, p.xz / BUMP_TILE, lod);
@@ -942,7 +943,7 @@ export function createRenderer(
       }
     }
     // photons -> radiance: (photon area / cell area) * lamp strength
-    const radiance = (sum / std.max(wsum, 1) / CAU_FIX) * 0.0034 * 9.0;
+    const radiance = (sum / std.max(wsum, 1) / CAU_FIX) * (((2 * CAU_EMIT) / CAU_PH / ((2 * CAU_R) / CAU_N)) ** 2) * 9.5;
     std.textureStore(causticLayout.$.out, d.vec2u(gid.x, gid.y), d.vec4f(radiance, 0, 0, 1));
   });
 
