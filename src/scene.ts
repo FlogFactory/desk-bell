@@ -61,7 +61,8 @@ export const Frame = d.struct({
   hover: d.f32,
   flipping: d.f32,
   aaSamples: d.f32,
-  stack: d.f32, // 1 = portrait: the counter is stacked into three rows of three digits
+  stack: d.f32, // (unused: the stacked layout is switched off)
+  cshift: d.f32, // phones: the counter slides left so its last digits stay in frame
   spotIn: d.f32, // spotlight cone, as tan(angle) from the lamp straight above the bell
   spotOut: d.f32,
   spot2Pos: d.vec3f, // second lamp: behind-right of the viewer, aimed at the flipping digits
@@ -138,13 +139,13 @@ const slotAt = (x: number) => {
  * Domain folding for the portrait layout: the counter is authored as one long row, so
  * the stacked layout simply maps each row of the world back into that row's group.
  */
-const foldCounter = (p: d.v3f, stack: number) => {
+const foldCounter = (p: d.v3f, stack: number, shift: number) => {
   'use gpu';
-  let q = d.vec3f(p);
+  let q = d.vec3f(p.x + shift, p.y, p.z);
   if (stack > 0.5) {
     const r = std.clamp(std.floor((p.y - (CTR.cardH * 0.5 - ROWP * 0.5)) / ROWP), 0, 2);
     const g = 2 - r;
-    q = d.vec3f(p.x - 0 + (-HALF_W + g * GROUP + 1.5 * CTR.pitch), p.y - r * ROWP + (CTR.y - CTR.cardH * 0.5), p.z);
+    q = d.vec3f(p.x + (-HALF_W + g * GROUP + 1.5 * CTR.pitch), p.y - r * ROWP + (CTR.y - CTR.cardH * 0.5), p.z);
   }
   return q;
 };
@@ -336,11 +337,11 @@ export function createRenderer(
     const cyc = std.select(CTR.y, CTR.cardH * 0.5 + ROWP, stk);
     const chy = std.select(CTR.cardH * 0.5 + 0.05, ROWP + CTR.cardH * 0.5 + 0.05, stk);
     const chx = std.select(HALF_W + 0.1, ROW_HALF + 0.2, stk);
-    const cp = p - d.vec3f(0, cyc, CTR.z);
+    const cp = p - d.vec3f(-u.cshift, cyc, CTR.z);
     const cb = sdRoundBox(cp, d.vec3f(chx, chy, 0.4), 0.001);
     let res = d.vec2f(cb, 4);
     if (cb < 0.25) {
-      const pf = foldCounter(p, u.stack);
+      const pf = foldCounter(p, u.stack, u.cshift);
       const s = slotAt(pf.x);
       const sd = std.clamp(s, 0, 10);
       res = slotMap(pf, sd, u.slots[d.u32(sd)]);
@@ -694,7 +695,7 @@ export function createRenderer(
     const fp = (t * 2 * u.tanHalf) / u.res.y; // world size of one pixel here
     let n = d.vec3f(0, 0, 1);
     const v = -rd;
-    const pf = foldCounter(p, u.stack);
+    const pf = foldCounter(p, u.stack, u.cshift);
     const s = slotAt(pf.x);
     const slot = u.slots[d.u32(s)];
     const kk = s - 4 * std.floor(s / 4);
@@ -831,13 +832,13 @@ export function createRenderer(
     // the counter board stands on the floor: contact darkening + a soft cast shadow behind it
     const stk = frame.$.stack > 0.5;
     const halfW = std.select(HALF_W, ROW_HALF, stk);
-    const dxo = std.max(std.abs(p.x) - halfW, 0);
+    const dxo = std.max(std.abs(p.x + frame.$.cshift) - halfW, 0);
     const dzo = std.max(std.abs(p.z - (CTR.z - 0.09)) - 0.12, 0);
     const edge = std.length(d.vec2f(dxo, dzo));
     res = res * (1 - 0.4 * std.exp(-edge * 5.0));
     const tl = (CTR.z - p.z) / KEY_DIR.z;
     const h = KEY_DIR.y * tl;
-    const x = p.x + KEY_DIR.x * tl;
+    const x = p.x + KEY_DIR.x * tl + frame.$.cshift;
     const pen = 0.15 + 0.25 * std.max(h, 0);
     const top = std.select(CTR.cardH, 3 * CTR.cardH + 2 * (ROWP - CTR.cardH), stk);
     const sH = std.smoothstep(-0.3, 0.3, h) * (1 - std.smoothstep(top - pen, top + pen, h));
@@ -1041,8 +1042,8 @@ export function createRenderer(
     const cyc = std.select(CTR.y, CTR.cardH * 0.5 + ROWP, stk);
     const chy = std.select(CTR.cardH * 0.5 + 0.05, ROWP + CTR.cardH * 0.5 + 0.05, stk);
     const chx = std.select(HALF_W + 0.1, ROW_HALF + 0.2, stk);
-    const cmin = d.vec3f(-chx, cyc - chy, CTR.z - 0.4);
-    const cmax = d.vec3f(chx, cyc + chy, CTR.z + 0.4);
+    const cmin = d.vec3f(-chx - u.cshift, cyc - chy, CTR.z - 0.4);
+    const cmax = d.vec3f(chx - u.cshift, cyc + chy, CTR.z + 0.4);
     const t1 = (cmin - ro) * inv;
     const t2 = (cmax - ro) * inv;
     const tn = std.min(t1, t2);

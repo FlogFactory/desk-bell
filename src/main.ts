@@ -176,6 +176,8 @@ async function boot() {
   // The digits always stay on one line. (The stacked three-row layout still exists in the
   // shader behind `stack`, but nothing turns it on.)
   const stacked = (_aspect: number) => false;
+  const isPhone = (aspect: number) => aspect < 0.85;
+  const PHONE_BELL_FRACTION = 2 / 3; // share of the screen width the bell fills on a phone
   // the bell's silhouette and front edge (not its near corners, which would over-constrain a close camera)
   const bellPts = [
     [-1.32, 0, 0],
@@ -193,14 +195,19 @@ async function boot() {
         ...bellPts,
       ];
     }
-    const top = CTR.cardH + ROWP; // the bell sets the zoom; the top row only shows if there is room
-    // frame the digits themselves; the row-end commas may kiss the edge so the bell can fill the width
-    const hw = 1.5 * CTR.pitch;
-    // the bell's own silhouette (not its near corners) sets the width, so it nearly fills the screen
-    const bellEdge = [[-1.32, 0, 0], [1.32, 0, 0], [0, 1.6, 0], [0, 0, 0.85]];
-    return [[-hw, 0, CTR.z], [hw, 0, CTR.z], [-hw, top, CTR.z], [hw, top, CTR.z], ...bellEdge];
+    // phone: the bell sets the zoom and fills two thirds of the width; only the counter's
+    // height is framed here (its x position is handled by sliding it left afterwards)
+    const half = 1.17 / PHONE_BELL_FRACTION;
+    return [
+      [0, 0, CTR.z],
+      [0, CTR.cardH, CTR.z],
+      [-half, 0, 0],
+      [half, 0, 0],
+      [0, 1.6, 0],
+      [0, 0, 0.85],
+    ];
   };
-  const fitCache = new Map<number, { pos: number[]; aim: number[]; tanHalf: number }>();
+  const fitCache = new Map<number, { pos: number[]; aim: number[]; tanHalf: number; shift: number }>();
 
   function basis(pos: number[], aim: number[]) {
     let f = [aim[0] - pos[0], aim[1] - pos[1], aim[2] - pos[2]];
@@ -222,7 +229,7 @@ async function boot() {
     const hit = fitCache.get(key);
     if (hit) return hit;
     // tall windows: a wider lens and a closer camera, so the bell isn't dwarfed by the counter
-    const stack = stacked(aspect);
+    const stack = isPhone(aspect);
     const PTS = ptsFor(stack);
     const tanHalf = stack
       ? Math.min(0.9, Math.max(0.34, 0.34 * Math.pow(1.78 / aspect, 0.75)))
@@ -263,10 +270,20 @@ async function boot() {
       const m = measure(oy, D);
       if (m.maxX <= tanHalf * aspect * 0.97 && (m.maxY - m.minY) / 2 <= tanHalf * 0.9) break;
     }
+    const finalPos = [0, oy + DIR[1] * D, aimZ + DIR[2] * D];
+    // phone: slide the counter left just enough that its last (changing) digits stay in view
+    let shift = 0;
+    if (stack) {
+      const bf = basis(finalPos, [0, oy, aimZ]);
+      const v = [HX - finalPos[0], 0 - finalPos[1], CTR.z - finalPos[2]];
+      const zc = v[0] * bf.f[0] + v[1] * bf.f[1] + v[2] * bf.f[2];
+      shift = Math.max(0, HX - 0.9 * tanHalf * aspect * zc);
+    }
     const out = {
-      pos: [0, oy + DIR[1] * D, aimZ + DIR[2] * D],
+      pos: finalPos,
       aim: [0, oy, aimZ],
       tanHalf,
+      shift,
     };
     fitCache.set(key, out);
     return out;
@@ -558,13 +575,14 @@ async function boot() {
     // second lamp: behind and just right of the viewer, following the digits that are flipping
     {
       const stk = stacked(canvasW / canvasH);
+      const sh = fit(canvasW / canvasH).shift;
       let sum = 0;
       let sumY = 0;
       let cnt = 0;
       for (let i = 0; i < DIGITS; i++) {
         const [o, nn] = counter.state(i);
         if (o !== nn) {
-          sum += digitX(i, stk);
+          sum += digitX(i, stk) - sh;
           sumY += digitY(i, stk);
           cnt++;
         }
@@ -575,7 +593,7 @@ async function boot() {
         aimY += (sumY / cnt - aimY) * k;
       } else if (!counter.busy) {
         // layout may have changed (rotation): settle onto the ones digit
-        aimX += (digitX(DIGITS - 1, stk) - aimX) * (1 - Math.exp(-3 * dt));
+        aimX += (digitX(DIGITS - 1, stk) - sh - aimX) * (1 - Math.exp(-3 * dt));
         aimY += (digitY(DIGITS - 1, stk) - aimY) * (1 - Math.exp(-3 * dt));
       }
     }
@@ -622,6 +640,7 @@ async function boot() {
       hover,
       flipping: busy ? 1 : 0,
       stack: stacked(canvasW / canvasH) ? 1 : 0,
+      cshift: fb.shift,
       aaSamples: settling ? (mobile ? 16 : 36) : mobile ? 4 : 8,
       spotIn: 0.27, // ~90% sharp: a hair of feather at the rim
       spotOut: 0.33,
