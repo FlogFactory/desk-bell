@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#000000" />
+    <title>The Internet Bell</title>
+    <meta name="description" content="A bell. Ring it." />
+    <style>
+      html, body { margin: 0; height: 100%; height: 100dvh; background: #000000; overflow: hidden; overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
+      canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; width: 100dvw; height: 100dvh; display: block; touch-action: none;
+               -webkit-tap-highlight-color: transparent; outline: none; user-select: none; }
+      #nogpu { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+               font: 14px/1.5 -apple-system, "Helvetica Neue", Arial, sans-serif; color: #8a8a8e; text-align: center; padding: 2rem; }
+      .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    </style>
+  </head>
+  <body>
+    <canvas id="stage" tabindex="0" role="button" aria-label="Ring the bell"></canvas>
+    <div id="count" class="sr" aria-live="polite"></div>
+    <div id="nogpu">This bell needs WebGPU.<br />Try a recent Chrome, Edge, Safari or Firefox.</div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
