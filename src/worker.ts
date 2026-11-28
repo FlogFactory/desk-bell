@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
-import { RateLimiter } from './limiter';
+import { RateLimiter, clientKey } from './limiter';
 
-/** Rings per second one visitor (by IP, across WebSocket and HTTP) may add. */
+/** Rings per second one visitor (by IPv4 address or IPv6 /64, across WebSocket and HTTP) may add. */
 export const CLIENT_RINGS_PER_SEC = 14;
 /** Rings per second the whole room accepts, so no crowd of clients can flood every listener. */
 export const ROOM_RINGS_PER_SEC = 120;
@@ -59,7 +59,11 @@ export class BellCounter extends DurableObject<Env> {
   }
 
   private tryRing(ip: string, from: string): boolean {
-    if (!this.perClient.allow(ip) || !this.room.allow('room')) return false;
+    const client = clientKey(ip);
+    // check both before recording either, so a ring one limit rejects doesn't spend the other's allowance
+    if (!this.perClient.check(client) || !this.room.check('room')) return false;
+    this.perClient.allow(client);
+    this.room.allow('room');
     this.increment(from);
     return true;
   }

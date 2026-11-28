@@ -69,6 +69,16 @@ describe('BellCounter', () => {
     for (const s of [a, b, listener]) s.ws.close();
   });
 
+  it('counts every address in one IPv6 /64 as the same visitor', async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < CLIENT_RINGS_PER_SEC + 1; i++) {
+      statuses.push((await ringHttp(`2001:db8:1:2:${i.toString(16)}::1`)).status);
+    }
+    expect(statuses.filter((s) => s === 200)).toHaveLength(CLIENT_RINGS_PER_SEC);
+    expect(statuses.at(-1)).toBe(429);
+    expect((await ringHttp('2001:db8:1:3::1')).status).toBe(200); // the next /64 is someone else
+  });
+
   it('caps the whole room so many clients cannot flood every listener', async () => {
     await new Promise((resolve) => setTimeout(resolve, 1000)); // let earlier tests' rings leave the window
     const before = await count();
