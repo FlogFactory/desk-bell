@@ -62,6 +62,8 @@ export const Frame = d.struct({
   flipping: d.f32,
   aaSamples: d.f32,
   stack: d.f32, // (unused: the stacked layout is switched off)
+  cocFar: d.f32, // blur strength for things behind the focal plane (px at 1080p per unit)
+  cocNear: d.f32, // …and for things in front of it; the two are balanced for bell vs counter
   bgAmb: d.f32, // backdrop level; lifts toward ~10% grey while the bell rings
   glow: d.f32, // 0..1: the digits' backlight, up while the bell is ringing
   cshift: d.f32, // phones: the counter slides left so its last digits stay in frame
@@ -1166,9 +1168,10 @@ export function createRenderer(
 
   const cocOf = (depth: number, focus: number, scale: number) => {
     'use gpu';
-    const far = (11 * (depth - focus)) / depth;
-    const near = (7 * (focus - depth)) / depth;
-    return std.clamp(std.select(near, far, depth > focus), 0, 12) * scale;
+    const u = frame.$;
+    const far = (u.cocFar * (depth - focus)) / depth;
+    const near = (u.cocNear * (focus - depth)) / depth;
+    return std.clamp(std.select(near, far, depth > focus), 0, 14) * scale;
   };
 
   const postPipeline = root.createRenderPipeline({

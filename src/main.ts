@@ -123,6 +123,7 @@ async function boot() {
   let focusHold = 0;
   let beamT = 0; // the digit lamp: comes up fast, goes out quickly
   let beamHold = 0;
+  let localRing = false; // the focus only racks for rings made here, not for other visitors'
   let glowT = 0; // the digits' backlight: up with the ding, gone quickly
   let glowHold = 0;
   let introT = 0; // seconds into the opening fly-in
@@ -398,6 +399,7 @@ async function boot() {
   }
 
   function ring() {
+    localRing = true;
     audio.ring();
     localCount += 1;
     counter.to(localCount);
@@ -536,9 +538,10 @@ async function boot() {
     // --- counter ---
     counter.update(dt);
     const busy = counter.busy;
-    if (busy) focusHold = 1.7;
+    if (!busy) localRing = false;
+    if (localRing && busy) focusHold = 1.7;
     else focusHold = Math.max(0, focusHold - dt);
-    const focusTarget = busy || focusHold > 0 ? 1 : 0;
+    const focusTarget = (localRing && busy) || focusHold > 0 ? 1 : 0;
     const rate = focusTarget > focusT ? 12 : 0.75;
     focusT += (focusTarget - focusT) * (1 - Math.exp(-rate * dt));
     if (fade > 0 && introT < INTRO) {
@@ -655,6 +658,12 @@ async function boot() {
     const counterDist = Math.hypot(cam.pos[0], cam.pos[1] - CTR.y, cam.pos[2] - CTR.z);
     const ease = focusT * focusT * (3 - 2 * focusT);
     const focus = bellDist + (counterDist - bellDist) * ease;
+    // Equal blur at both ends of the rack: the counter softens by exactly as much when the
+    // bell is sharp as the bell softens when the counter is sharp.
+    const BLUR = 8; // px at 1080p
+    const span = Math.max(counterDist - bellDist, 0.5);
+    const cocFar = (BLUR * counterDist) / span;
+    const cocNear = (BLUR * bellDist) / span;
 
     const slots = Array.from({ length: SLOT_COUNT }, (_, s) => {
       const g = Math.floor(s / 4);
@@ -685,6 +694,8 @@ async function boot() {
       stack: stacked(canvasW / canvasH) ? 1 : 0,
       cshift: fb.shift,
       glow: glowT * glowT * (3 - 2 * glowT),
+      cocFar,
+      cocNear,
       bgAmb: 0.0002 + (0.0063 - 0.0002) * ease, // ~2% grey at rest, ~10% while the bell rings
       aaSamples: settling ? (mobile ? 16 : 36) : mobile ? 4 : 8,
       spotIn: 0.27, // ~90% sharp: a hair of feather at the rim
