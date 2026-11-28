@@ -424,6 +424,7 @@ export function createRenderer(
   const AMB_BG = 0.018; // unlit floor / backdrop
   const AMB_COUNTER = 0.034; // the counter is a hair above the backdrop, so it can just be felt
   const LAMP_H = 9;
+  const WARM = d.vec3f(1.0, 0.8, 0.4); // game-show amber
 
   const spotLight = (p: d.v3f) => {
     'use gpu';
@@ -441,7 +442,7 @@ export function createRenderer(
     const dist = std.length(v);
     const cosA = std.dot(v / dist, u.spot2Dir);
     const tanA = std.sqrt(std.max(1 - cosA * cosA, 0)) / std.max(cosA, 0.001);
-    const cone = 1 - std.smoothstep(u.spot2Tan * 0.3, u.spot2Tan, tanA);
+    const cone = 1 - std.smoothstep(u.spot2Tan * 0.62, u.spot2Tan, tanA);
     return cone * std.sqrt(cone) * u.spot2Int * std.select(d.f32(0), d.f32(1), cosA > 0);
   };
 
@@ -755,11 +756,12 @@ export function createRenderer(
     const l2 = u.spot2Pos - p;
     const l2n = l2 / std.length(l2);
     const diff2 = std.max(std.dot(n, l2n), 0) * spot2Cone(p);
-    const lit = AMB_COUNTER + (1 - AMB_COUNTER) * std.min(spotLight(p) + diff2 * 1.15, 1);
+    const litMain = AMB_COUNTER + (1 - AMB_COUNTER) * std.min(spotLight(p), 1);
+    const litWarm = diff2 * 1.25;
     const hv = std.normalize(l2n + v);
     const glint = std.pow(std.max(std.dot(nCoat, hv), 0), 380) * spot2Cone(p) * faceAmt;
     const sheen = std.pow(std.max(std.dot(nCoat, hv), 0), 40) * spot2Cone(p) * faceAmt * 0.12;
-    return col * lit + d.vec3f(1, 0.97, 0.9) * (glint * 9 + sheen);
+    return col * (d.vec3f(litMain) + WARM * litWarm) + WARM * (glint * 9 + sheen);
   };
 
   const floorShade = (p: d.v3f) => {
@@ -786,12 +788,13 @@ export function createRenderer(
     const sH = std.smoothstep(-0.3, 0.3, h) * (1 - std.smoothstep(top - pen, top + pen, h));
     const sX = 1 - std.smoothstep(HALF_W - pen, HALF_W + pen, std.abs(x));
     res = res * (1 - 0.26 * sH * sX);
-    const lit = AMB_BG + (1 - AMB_BG) * std.min(spotLight(p) + spot2Cone(p) * 0.28, 1);
+    const litMain = AMB_BG + (1 - AMB_BG) * std.min(spotLight(p), 1);
+    const litWarm = spot2Cone(p) * 0.3;
     // warm light thrown off the polished brass
     const cuv = p.xz / (2 * CAU_R) + 0.5;
     const cs = std.textureSampleLevel(causticSampled.$, causticSampler.$, cuv, 0).x;
     const inGrid = std.step(0, cuv.x) * std.step(cuv.x, 1) * std.step(0, cuv.y) * std.step(cuv.y, 1);
-    return d.vec3f(res * lit * 0.82) + d.vec3f(1.0, 0.78, 0.46) * cs * inGrid;
+    return d.vec3f(res * 0.82) * (d.vec3f(litMain) + WARM * litWarm) + d.vec3f(1.0, 0.78, 0.46) * cs * inGrid;
   };
 
   // --------------------------------------------------------------------------
@@ -1009,7 +1012,7 @@ export function createRenderer(
     if (u.spot2Int > 0.002) {
       const px = uv * u.res;
       const seed = std.fract(52.9829189 * std.fract(0.06711056 * px.x + 0.00583715 * px.y));
-      col += d.vec3f(1, 0.95, 0.85) * beamScatter(ro, rd, std.min(depth, 48), seed);
+      col += WARM * beamScatter(ro, rd, std.min(depth, 48), seed);
     }
     return d.vec4f(col, depth);
   };
@@ -1171,12 +1174,105 @@ export function createRenderer(
   });
 
   // --------------------------------------------------------------------------
+  // dust motes: drifting specks that only show where the lamps reach. Drawn additively
+  // over the resolved frame (depth-tested against the scene), then blurred by the DOF.
+
+  const MOTES = 260;
+  let moteTexture = root.createTexture({ size: [4, 4], format: 'rgba16float' }).$usage('sampled', 'render');
+  let moteGroup = root.createBindGroup(postLayout, { scene: moteTexture });
+  let moteRender = moteTexture.createView('render');
+
+  const blitPipeline = root.createRenderPipeline({
+    vertex: common.fullScreenTriangle,
+    fragment: tgpu.fragmentFn({ in: { uv: d.vec2f }, out: d.vec4f })(({ uv }) => {
+      'use gpu';
+      return std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv, 0);
+    }),
+    targets: { format: 'rgba16float' },
+  });
+
+  const motePipeline = root.createRenderPipeline({
+    vertex: ({ $vertexIndex: vi, $instanceIndex: ii }) => {
+      'use gpu';
+      const u = frame.$;
+      const id = d.f32(ii);
+      const h1 = hash11(id * 1.37 + 1.0);
+      const h2 = hash11(id * 2.11 + 7.0);
+      const h3 = hash11(id * 3.73 + 13.0);
+      const h4 = hash11(id * 5.19 + 3.0);
+      const t = u.time;
+      const p = d.vec3f(
+        -9 + 18 * h1 + std.sin(t * 0.11 * (0.6 + h4) + id) * 0.9,
+        0.2 + 6.2 * h2 + std.sin(t * 0.08 * (0.5 + h1) + id * 1.7) * 0.55,
+        -9 + 16 * h3 + std.cos(t * 0.09 * (0.6 + h2) + id * 2.3) * 0.9,
+      );
+      const v = p - u.camPos;
+      const z = std.dot(v, u.camFwd);
+      const aspect = u.res.x / u.res.y;
+      const x = std.dot(v, u.camRight);
+      const y = std.dot(v, u.camUp);
+      const zc = std.max(z, 0.5);
+      const ndc = d.vec2f(x / (zc * u.tanHalf * aspect), y / (zc * u.tanHalf));
+
+      // size: never below ~1.4px so tiny far motes don't flicker; dim them by the lost area
+      const rad = 0.014 + 0.02 * h4 * h4;
+      let ry = rad / (zc * u.tanHalf);
+      const radPx = ry * 0.5 * u.res.y;
+      let dim = d.f32(1);
+      if (radPx < 1.4) {
+        dim = (radPx / 1.4) * (radPx / 1.4);
+        ry = 1.4 / (0.5 * u.res.y);
+      }
+      const rx = ry / aspect;
+
+      const k = d.f32(vi);
+      const corner = d.vec2f(
+        std.select(d.f32(-1), d.f32(1), k === 1 || k === 4 || k === 5),
+        std.select(d.f32(-1), d.f32(1), k === 2 || k === 3 || k === 5),
+      );
+
+      const main = spotLight(p);
+      const beam = spot2Cone(p);
+      const twinkle = 0.55 + 0.45 * std.sin(t * (0.7 + 1.6 * h3) + id * 5.0);
+      const bright = (main * 0.55 + beam * 1.3) * twinkle * dim;
+      const warmAmt = beam / std.max(main * 0.55 + beam, 0.0001);
+      const tint = std.mix(d.vec3f(1, 0.97, 0.92), WARM, warmAmt);
+      const visible = std.select(d.f32(0), d.f32(1), z > 0.6);
+      return {
+        $position: d.vec4f(ndc + corner * d.vec2f(rx, ry), 0.5, 1),
+        quad: corner,
+        glow: tint * bright * visible,
+        dist: std.length(v),
+      };
+    },
+    fragment: ({ quad, glow, dist, $position }) => {
+      'use gpu';
+      const u = frame.$;
+      const scene = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, $position.xy / u.res, 0);
+      const r2 = std.dot(quad, quad);
+      const fall = std.exp(-r2 * 4.0) * std.step(r2, 1.0) * std.select(d.f32(0), d.f32(1), dist < scene.w);
+      return d.vec4f(glow * fall, 0);
+    },
+    targets: {
+      format: 'rgba16float',
+      blend: {
+        color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+        alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+      },
+    },
+  });
+
+  // --------------------------------------------------------------------------
 
   function resize(width: number, height: number) {
     sceneTexture.destroy();
     resolvedTexture.destroy();
     sceneTexture = root.createTexture({ size: [width, height], format: 'rgba16float' }).$usage('sampled', 'render');
     resolvedTexture = root.createTexture({ size: [width, height], format: 'rgba16float' }).$usage('sampled', 'render');
+    moteTexture.destroy();
+    moteTexture = root.createTexture({ size: [width, height], format: 'rgba16float' }).$usage('sampled', 'render');
+    moteGroup = root.createBindGroup(postLayout, { scene: moteTexture });
+    moteRender = moteTexture.createView('render');
     sceneGroup = root.createBindGroup(postLayout, { scene: sceneTexture });
     resolvedGroup = root.createBindGroup(postLayout, { scene: resolvedTexture });
     sceneRender = sceneTexture.createView('render');
@@ -1194,17 +1290,28 @@ export function createRenderer(
         clearPipeline.initAsync?.(),
         splatPipeline.initAsync?.(),
         resolveCausticPipeline.initAsync?.(),
+        blitPipeline.initAsync?.(),
+        motePipeline.initAsync?.(),
       ]);
     },
-    render(encoder: ReturnType<typeof root.createCommandEncoder>, caustics: boolean) {
-      if (caustics) {
-        clearPipeline.with(encoder).dispatchWorkgroups(Math.ceil((CAU_N * CAU_N) / 64));
-        splatPipeline.with(encoder).dispatchWorkgroups(CAU_PH / 8, CAU_PH / 8);
-        resolveCausticPipeline.with(encoder).with(causticGroup).dispatchWorkgroups(CAU_N / 8, CAU_N / 8);
+    /** `scene` false = idle frame: reuse the last resolved image and only redraw the motes */
+    render(encoder: ReturnType<typeof root.createCommandEncoder>, caustics: boolean, scene = true) {
+      if (scene) {
+        if (caustics) {
+          clearPipeline.with(encoder).dispatchWorkgroups(Math.ceil((CAU_N * CAU_N) / 64));
+          splatPipeline.with(encoder).dispatchWorkgroups(CAU_PH / 8, CAU_PH / 8);
+          resolveCausticPipeline.with(encoder).with(causticGroup).dispatchWorkgroups(CAU_N / 8, CAU_N / 8);
+        }
+        scenePipeline.with(encoder).withColorAttachment({ view: sceneRender }).draw(3);
+        resolvePipeline.with(encoder).with(sceneGroup).withColorAttachment({ view: resolvedRender }).draw(3);
       }
-      scenePipeline.with(encoder).withColorAttachment({ view: sceneRender }).draw(3);
-      resolvePipeline.with(encoder).with(sceneGroup).withColorAttachment({ view: resolvedRender }).draw(3);
-      postPipeline.with(encoder).with(resolvedGroup).withColorAttachment({ view: context }).draw(3);
+      blitPipeline.with(encoder).with(resolvedGroup).withColorAttachment({ view: moteRender }).draw(3);
+      motePipeline
+        .with(encoder)
+        .with(sceneGroup)
+        .withColorAttachment({ view: moteRender, loadOp: 'load' })
+        .draw(6, MOTES);
+      postPipeline.with(encoder).with(moteGroup).withColorAttachment({ view: context }).draw(3);
     },
   };
 }
