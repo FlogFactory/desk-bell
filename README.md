@@ -1,2 +1,3 @@
-# desk-bell
-An internet connected desk bell.
+# Please ring for service.
+
+Thank you. https://desk-bell.firedyoung.workers.dev/
