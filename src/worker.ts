@@ -1,4 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
+import { RateLimiter } from './limiter';
+
+/** Rings per second one visitor (by IP, across WebSocket and HTTP) may add. */
+export const CLIENT_RINGS_PER_SEC = 14;
+/** Rings per second the whole room accepts, so no crowd of clients can flood every listener. */
+export const ROOM_RINGS_PER_SEC = 120;
+
+type Attachment = { id: string; ip: string };
 
 /**
  * One global Durable Object holds the total ring count and fans it out to every
@@ -6,7 +14,8 @@ import { DurableObject } from 'cloudflare:workers';
  */
 export class BellCounter extends DurableObject<Env> {
   private count = 0;
-  private recent = new Map<WebSocket, number[]>();
+  private perClient = new RateLimiter(CLIENT_RINGS_PER_SEC, 1000);
+  private room = new RateLimiter(ROOM_RINGS_PER_SEC, 1000);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -17,6 +26,7 @@ export class BellCounter extends DurableObject<Env> {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
 
     if (url.pathname === '/ws') {
       if (request.headers.get('Upgrade') !== 'websocket') {
@@ -26,39 +36,32 @@ export class BellCounter extends DurableObject<Env> {
       this.ctx.acceptWebSocket(pair[1]);
       // every visitor in the room gets a session id; others use it to place their ding in space
       const id = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
-      pair[1].serializeAttachment({ id });
+      pair[1].serializeAttachment({ id, ip } satisfies Attachment);
       pair[1].send(JSON.stringify({ c: this.count, id }));
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
 
+    const headers = { 'Cache-Control': 'no-store' };
     if (url.pathname === '/api/ring' && request.method === 'POST') {
-      this.increment('http');
+      const ok = this.tryRing(ip, 'http');
+      return Response.json({ c: this.count }, { status: ok ? 200 : 429, headers });
     }
-    return Response.json({ c: this.count }, { headers: { 'Cache-Control': 'no-store' } });
+    if (url.pathname === '/api/count' && request.method === 'GET') {
+      return Response.json({ c: this.count }, { headers });
+    }
+    return new Response('Not found', { status: 404 });
   }
 
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
     if (message !== 'r') return;
-    // Token-bucket-ish limit: at most 14 rings per second per connection.
-    const now = Date.now();
-    const times = (this.recent.get(ws) ?? []).filter((t) => now - t < 1000);
-    if (times.length >= 14) {
-      ws.send(JSON.stringify({ c: this.count }));
-      return;
-    }
-    times.push(now);
-    this.recent.set(ws, times);
-    const att = ws.deserializeAttachment() as { id?: string } | null;
-    this.increment(att?.id ?? 'anon');
+    const att = ws.deserializeAttachment() as Attachment;
+    if (!this.tryRing(att.ip, att.id)) ws.send(JSON.stringify({ c: this.count }));
   }
 
-  webSocketClose(ws: WebSocket): void {
-    this.recent.delete(ws);
-    ws.close();
-  }
-
-  webSocketError(ws: WebSocket): void {
-    this.recent.delete(ws);
+  private tryRing(ip: string, from: string): boolean {
+    if (!this.perClient.allow(ip) || !this.room.allow('room')) return false;
+    this.increment(from);
+    return true;
   }
 
   private increment(from: string): void {

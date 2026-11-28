@@ -633,7 +633,7 @@ export function createRenderer(
     const u = frame.$;
     const eps = 0.0005 + 0.0004 * t;
     let n = calcNormalBell(p, eps);
-    const v = -rd;
+    const v = std.neg(rd);
     let rough = d.f32(0.06);
     const f0 = d.vec3f(0.92, 0.66, 0.28); // aged brass
     let tint = d.f32(1);
@@ -698,7 +698,7 @@ export function createRenderer(
     const u = frame.$;
     const fp = (t * 2 * u.tanHalf) / u.res.y; // world size of one pixel here
     let n = d.vec3f(0, 0, 1);
-    const v = -rd;
+    const v = std.neg(rd);
     const pf = foldCounter(p, u.stack, u.cshift);
     const s = slotAt(pf.x);
     const slot = u.slots[d.u32(s)];
@@ -945,7 +945,7 @@ export function createRenderer(
     if (cu.x < 0 || cu.y < 0 || cu.x >= CAU_N || cu.y >= CAU_N) {
       return;
     }
-    const nv = std.clamp(std.dot(n, -rd), 0, 1);
+    const nv = std.clamp(std.dot(n, std.neg(rd)), 0, 1);
     const fres = 0.62 + 0.38 * std.pow(1 - nv, 5);
     const tanT = std.length(o.xz) / (LAMP_H - CAU_PLANE_Y);
     const lampI = 1 - std.smoothstep(0.27, 0.33, tanT); // the resting spot cone
@@ -1107,9 +1107,12 @@ export function createRenderer(
   // --------------------------------------------------------------------------
   // pass 2: adaptive edge supersampling
 
+  // size typed as [number, number] so resize() can swap in targets of any size
+  const makeTarget = (width: number, height: number) =>
+    root.createTexture({ size: [width, height], format: 'rgba16float' }).$usage('sampled', 'render');
   const postLayout = tgpu.bindGroupLayout({ scene: { texture: d.texture2d(d.f32) } });
-  let sceneTexture = root.createTexture({ size: [4, 4], format: 'rgba16float' }).$usage('sampled', 'render');
-  let resolvedTexture = root.createTexture({ size: [4, 4], format: 'rgba16float' }).$usage('sampled', 'render');
+  let sceneTexture = makeTarget(4, 4);
+  let resolvedTexture = makeTarget(4, 4);
   let sceneGroup = root.createBindGroup(postLayout, { scene: sceneTexture });
   let resolvedGroup = root.createBindGroup(postLayout, { scene: resolvedTexture });
   let sceneRender = sceneTexture.createView('render');
@@ -1259,13 +1262,13 @@ export function createRenderer(
   // over the resolved frame (depth-tested against the scene), then blurred by the DOF.
 
   const MOTES = 260;
-  let moteTexture = root.createTexture({ size: [4, 4], format: 'rgba16float' }).$usage('sampled', 'render');
+  let moteTexture = makeTarget(4, 4);
   let moteGroup = root.createBindGroup(postLayout, { scene: moteTexture });
   let moteRender = moteTexture.createView('render');
 
   // The light shafts are smooth, so they are marched at half resolution against the
   // scene depth, then added back in the blit with a bilinear upsample.
-  let beamTexture = root.createTexture({ size: [4, 4], format: 'rgba16float' }).$usage('sampled', 'render');
+  let beamTexture = makeTarget(4, 4);
   let beamRender = beamTexture.createView('render');
   const blitLayout = tgpu.bindGroupLayout({
     scene: { texture: d.texture2d(d.f32) },
@@ -1383,15 +1386,13 @@ export function createRenderer(
   function resize(width: number, height: number) {
     sceneTexture.destroy();
     resolvedTexture.destroy();
-    sceneTexture = root.createTexture({ size: [width, height], format: 'rgba16float' }).$usage('sampled', 'render');
-    resolvedTexture = root.createTexture({ size: [width, height], format: 'rgba16float' }).$usage('sampled', 'render');
+    sceneTexture = makeTarget(width, height);
+    resolvedTexture = makeTarget(width, height);
     beamTexture.destroy();
-    beamTexture = root
-      .createTexture({ size: [Math.max(2, Math.ceil(width / 2)), Math.max(2, Math.ceil(height / 2))], format: 'rgba16float' })
-      .$usage('sampled', 'render');
+    beamTexture = makeTarget(Math.max(2, Math.ceil(width / 2)), Math.max(2, Math.ceil(height / 2)));
     beamRender = beamTexture.createView('render');
     moteTexture.destroy();
-    moteTexture = root.createTexture({ size: [width, height], format: 'rgba16float' }).$usage('sampled', 'render');
+    moteTexture = makeTarget(width, height);
     moteGroup = root.createBindGroup(postLayout, { scene: moteTexture });
     moteRender = moteTexture.createView('render');
     sceneGroup = root.createBindGroup(postLayout, { scene: sceneTexture });

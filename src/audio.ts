@@ -37,13 +37,13 @@ function rand(seed: number) {
 
 const SR = 44100; // buffers are built context-free at this rate; the context resamples on playback
 
-function newBuffer(channels: number, length: number): AudioBuffer {
+function newBuffer(channels: number, length: number, sampleRate = SR): AudioBuffer {
   if (typeof AudioBuffer === 'function') {
-    return new AudioBuffer({ numberOfChannels: channels, length, sampleRate: SR });
+    return new AudioBuffer({ numberOfChannels: channels, length, sampleRate });
   }
   // very old WebKit: borrow an offline context just to mint the buffer
   const Off = window.OfflineAudioContext ?? (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext;
-  return new Off(channels, length, SR).createBuffer(channels, length, SR);
+  return new Off(channels, length, sampleRate).createBuffer(channels, length, sampleRate);
 }
 
 function synthBell(seed: number): AudioBuffer {
@@ -109,10 +109,11 @@ function synthClunk(kind: 'press' | 'release' | 'flap'): AudioBuffer {
   return buf;
 }
 
-function makeRoom(): AudioBuffer {
-  const sr = SR;
+// A ConvolverNode rejects an impulse response whose rate differs from its context's, so unlike
+// the one-shot buffers above this one is built at the live context rate.
+function makeRoom(sr: number): AudioBuffer {
   const n = Math.floor(sr * 1.1);
-  const buf = newBuffer(2, n);
+  const buf = newBuffer(2, n, sr);
   for (let c = 0; c < 2; c++) {
     const rnd = rand(1000 + c * 77);
     const d = buf.getChannelData(c);
@@ -135,7 +136,6 @@ export class BellAudio {
   private roomIn!: AudioNode;
   private lastFlap = 0;
   private n = 0;
-  private roomBuf: AudioBuffer | null = null;
   private prepQueue: Array<() => void> = [];
 
   constructor() {
@@ -154,9 +154,6 @@ export class BellAudio {
       () => {
         this.clunk = { ...this.clunk, flap: synthClunk('flap') };
       },
-      () => {
-        this.roomBuf = makeRoom();
-      },
     ];
     const tick = () => {
       this.prepQueue.shift()?.();
@@ -170,7 +167,10 @@ export class BellAudio {
     while (this.prepQueue.length) this.prepQueue.shift()!();
   }
 
-  /** Must be called from a user gesture the first time. */
+  /**
+   * Must be called from a user gesture the first time. Never throws: a press must still ring
+   * (and count) even if this browser cannot give us sound.
+   */
   unlock() {
     if (this.ctx) {
       if (this.ctx.state !== 'running') void this.ctx.resume();
@@ -178,33 +178,40 @@ export class BellAudio {
     }
     const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!Ctor) return;
-    const ctx = new Ctor({ latencyHint: 'interactive' });
-    this.ctx = ctx;
+    let ctx: AudioContext | null = null;
+    try {
+      ctx = new Ctor({ latencyHint: 'interactive' });
+      this.finishPrep();
 
-    this.finishPrep();
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -10;
+      limiter.knee.value = 8;
+      limiter.ratio.value = 6;
+      limiter.attack.value = 0.002;
+      limiter.release.value = 0.2;
+      const master = ctx.createGain();
+      master.gain.value = 0.8;
+      limiter.connect(master).connect(ctx.destination);
 
-    const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -10;
-    limiter.knee.value = 8;
-    limiter.ratio.value = 6;
-    limiter.attack.value = 0.002;
-    limiter.release.value = 0.2;
-    const master = ctx.createGain();
-    master.gain.value = 0.8;
-    limiter.connect(master).connect(ctx.destination);
+      const dry = ctx.createGain();
+      dry.connect(limiter);
 
-    this.out = limiter;
-    this.dry = ctx.createGain();
-    this.dry.connect(limiter);
+      const room = ctx.createConvolver();
+      room.buffer = makeRoom(ctx.sampleRate);
+      const wet = ctx.createGain();
+      wet.gain.value = 0.16;
+      dry.connect(room).connect(wet).connect(limiter);
 
-    const room = ctx.createConvolver();
-    room.buffer = this.roomBuf;
-    const wet = ctx.createGain();
-    wet.gain.value = 0.16;
-    this.roomIn = room;
-    this.dry.connect(room).connect(wet).connect(limiter);
-
-    void ctx.resume();
+      // only publish the context once the whole graph exists, so play() never sees half of it
+      this.out = limiter;
+      this.dry = dry;
+      this.roomIn = room;
+      this.ctx = ctx;
+      void ctx.resume();
+    } catch (err) {
+      console.warn('audio unavailable', err);
+      void ctx?.close();
+    }
   }
 
   private play(buf: AudioBuffer, gain: number, rate = 1, when = 0) {

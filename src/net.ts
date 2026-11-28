@@ -44,8 +44,8 @@ export class Net {
       this.ws.send('r');
     } else {
       fetch('/api/ring', { method: 'POST' })
-        .then((r) => r.json())
-        .then((j: { c: number }) => this.onCount(j.c, 'http'))
+        .then((r) => r.json() as Promise<{ c: number }>)
+        .then((j) => this.onCount(j.c, 'http'))
         .catch(() => {});
     }
   }
