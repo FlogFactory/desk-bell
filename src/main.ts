@@ -107,6 +107,7 @@ async function boot() {
   let pressVel = 0;
   let held = false;
   let heldSince = 0;
+  let heldSim = 0; // simulated seconds held: a long frame can't make a tap miss
   let releasePending = false;
   let rung = false;
   let hover = 0;
@@ -387,6 +388,7 @@ async function boot() {
     if (held) return;
     held = true;
     heldSince = now;
+    heldSim = 0;
     releasePending = false;
     audio.press();
     navigator.vibrate?.(8); // a small tap on phones that support it
@@ -416,7 +418,11 @@ async function boot() {
   canvas.addEventListener('pointerdown', (e) => {
     audio.unlock();
     if (!overBell(e.clientX, e.clientY)) return;
-    canvas.setPointerCapture(e.pointerId);
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {
+      /* synthetic or already-released pointer: carry on */
+    }
     pressDown();
     e.preventDefault();
   });
@@ -496,7 +502,8 @@ async function boot() {
     }
 
     // --- button spring ---
-    if (held && releasePending && now - heldSince > 0.11) {
+    if (held) heldSim += dt;
+    if (held && releasePending && heldSim > 0.11) {
       held = false;
       releasePending = false;
       audio.release();
@@ -518,7 +525,8 @@ async function boot() {
         pressVel *= -0.1;
       }
     }
-    if (press > 0.75 && !rung) {
+    // ring when the button bottoms out; a stalled frame must never swallow a tap
+    if ((press > 0.75 || (held && heldSim > 0.07)) && !rung) {
       rung = true;
       ring();
     }

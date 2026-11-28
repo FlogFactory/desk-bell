@@ -35,10 +35,21 @@ function rand(seed: number) {
   };
 }
 
-function synthBell(ctx: AudioContext, seed: number): AudioBuffer {
-  const sr = ctx.sampleRate;
+const SR = 44100; // buffers are built context-free at this rate; the context resamples on playback
+
+function newBuffer(channels: number, length: number): AudioBuffer {
+  if (typeof AudioBuffer === 'function') {
+    return new AudioBuffer({ numberOfChannels: channels, length, sampleRate: SR });
+  }
+  // very old WebKit: borrow an offline context just to mint the buffer
+  const Off = window.OfflineAudioContext ?? (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext;
+  return new Off(channels, length, SR).createBuffer(channels, length, SR);
+}
+
+function synthBell(seed: number): AudioBuffer {
+  const sr = SR;
   const n = Math.floor(sr * SECONDS);
-  const buf = ctx.createBuffer(2, n, sr);
+  const buf = newBuffer(2, n);
   const rnd = rand(seed * 7919 + 13);
   const detune = 1 + rnd() * 0.004;
   const phases = MODES.map(() => Math.abs(rnd()) * Math.PI * 2);
@@ -70,11 +81,11 @@ function synthBell(ctx: AudioContext, seed: number): AudioBuffer {
   return buf;
 }
 
-function synthClunk(ctx: AudioContext, kind: 'press' | 'release' | 'flap'): AudioBuffer {
-  const sr = ctx.sampleRate;
+function synthClunk(kind: 'press' | 'release' | 'flap'): AudioBuffer {
+  const sr = SR;
   const len = kind === 'press' ? 0.09 : kind === 'release' ? 0.05 : 0.06;
   const n = Math.floor(sr * len);
-  const buf = ctx.createBuffer(1, n, sr);
+  const buf = newBuffer(1, n);
   const d = buf.getChannelData(0);
   const rnd = rand(kind === 'press' ? 11 : kind === 'release' ? 29 : 47);
   let lp = 0;
@@ -98,10 +109,10 @@ function synthClunk(ctx: AudioContext, kind: 'press' | 'release' | 'flap'): Audi
   return buf;
 }
 
-function makeRoom(ctx: AudioContext): AudioBuffer {
-  const sr = ctx.sampleRate;
+function makeRoom(): AudioBuffer {
+  const sr = SR;
   const n = Math.floor(sr * 1.1);
-  const buf = ctx.createBuffer(2, n, sr);
+  const buf = newBuffer(2, n);
   for (let c = 0; c < 2; c++) {
     const rnd = rand(1000 + c * 77);
     const d = buf.getChannelData(c);
@@ -124,6 +135,40 @@ export class BellAudio {
   private roomIn!: AudioNode;
   private lastFlap = 0;
   private n = 0;
+  private roomBuf: AudioBuffer | null = null;
+  private prepQueue: Array<() => void> = [];
+
+  constructor() {
+    // Synthesising the bells takes a few hundred ms. Do it in small slices while the page is
+    // idle, so the first click never has to wait for (or stall on) it.
+    this.prepQueue = [
+      ...[1, 2, 3, 4].map((seed) => () => {
+        this.rings.push(synthBell(seed));
+      }),
+      () => {
+        this.clunk = { ...(this.clunk ?? {}), press: synthClunk('press') } as BellAudio['clunk'];
+      },
+      () => {
+        this.clunk = { ...this.clunk, release: synthClunk('release') };
+      },
+      () => {
+        this.clunk = { ...this.clunk, flap: synthClunk('flap') };
+      },
+      () => {
+        this.roomBuf = makeRoom();
+      },
+    ];
+    const tick = () => {
+      this.prepQueue.shift()?.();
+      if (this.prepQueue.length) setTimeout(tick, 40);
+    };
+    setTimeout(tick, 1500);
+  }
+
+  /** finish any synthesis that has not run yet (only if someone clicks very early) */
+  private finishPrep() {
+    while (this.prepQueue.length) this.prepQueue.shift()!();
+  }
 
   /** Must be called from a user gesture the first time. */
   unlock() {
@@ -136,8 +181,7 @@ export class BellAudio {
     const ctx = new Ctor({ latencyHint: 'interactive' });
     this.ctx = ctx;
 
-    this.rings = [1, 2, 3, 4].map((s) => synthBell(ctx, s));
-    this.clunk = { press: synthClunk(ctx, 'press'), release: synthClunk(ctx, 'release'), flap: synthClunk(ctx, 'flap') };
+    this.finishPrep();
 
     const limiter = ctx.createDynamicsCompressor();
     limiter.threshold.value = -10;
@@ -154,7 +198,7 @@ export class BellAudio {
     this.dry.connect(limiter);
 
     const room = ctx.createConvolver();
-    room.buffer = makeRoom(ctx);
+    room.buffer = this.roomBuf;
     const wet = ctx.createGain();
     wet.gain.value = 0.16;
     this.roomIn = room;
