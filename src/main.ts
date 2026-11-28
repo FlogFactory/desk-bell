@@ -352,7 +352,6 @@ async function boot() {
   fadeStart = performance.now() / 1000;
 
   let last = performance.now() / 1000;
-  let causticKey = '';
   let aimX = 5;
   const GROUP = 3 * CTR.pitch + CTR.commaPitch;
   const digitX = (i: number) => {
@@ -465,7 +464,7 @@ async function boot() {
         // nothing moving: reuse the last image and let only the dust drift
         r.frame.patch({ time: timeAcc });
         const idle = root.createCommandEncoder();
-        r.render(idle, false, false);
+        r.render(idle, false);
         idle.submit();
         return;
       }
@@ -555,8 +554,8 @@ async function boot() {
       hover,
       flipping: busy ? 1 : 0,
       aaSamples: settling ? 36 : 8,
-      spotIn: 0.2125, // quarter of the original penumbra: a crisp-edged pool
-      spotOut: 0.3275,
+      spotIn: 0.27, // ~90% sharp: a hair of feather at the rim
+      spotOut: 0.33,
       spot2Pos: d.vec3f(lamp[0], lamp[1], lamp[2]),
       spot2Int: beamT * beamT * (3 - 2 * beamT),
       spot2Dir: d.vec3f(ldir[0], ldir[1], ldir[2]),
@@ -564,12 +563,8 @@ async function boot() {
       slots,
     });
 
-    // the caustic only changes when the bell moves or the spot breathes
-    const key = [press, tiltX, tiltZ, lift].map((v) => Math.round(v * 5000)).join(',');
-    const recompute = key !== causticKey || settling;
-    causticKey = key;
     const encoder = root.createCommandEncoder();
-    r.render(encoder, recompute);
+    r.render(encoder);
     encoder.submit();
   }
   requestAnimationFrame(frame);
@@ -584,7 +579,7 @@ async function boot() {
         const t0 = performance.now();
         for (let i = 0; i < n; i++) {
           const encoder = root.createCommandEncoder();
-          r.render(encoder, true);
+          r.render(encoder);
           encoder.submit();
         }
         await root.device.queue.onSubmittedWorkDone();

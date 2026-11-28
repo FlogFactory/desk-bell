@@ -23,13 +23,6 @@ export const SLOT_COUNT = 11;
 
 export const GLYPH_CELL_W = 512;
 
-// Caustics: photons from the lamp bounce off the brass onto a floor grid.
-const CAU_N = 256; // grid resolution
-const CAU_R = 5.0; // grid covers [-R, R] on the floor around the bell
-const CAU_PH = 1536; // photons per side
-const CAU_FIX = 256; // fixed-point scale for atomic accumulation
-const CAU_PLANE_Y = 3.0;
-const CAU_EMIT = 1.7; // half-size of the emitting square above the bell
 export const GLYPH_COLS = 6;
 export const GLYPH_ROWS = 2;
 
@@ -421,8 +414,8 @@ export function createRenderer(
   const KEY_DIR = std.normalize(d.vec3f(-0.2, 1.0, 0.16));
 
   // The studio is dark. One soft spotlight hangs above the bell; ringing widens it.
-  const AMB_BG = 0.0144; // unlit floor / backdrop
-  const AMB_COUNTER = 0.008; // the counter is a hair above the backdrop, so it can just be felt
+  const AMB_BG = 0.0085; // unlit floor / backdrop
+  const AMB_COUNTER = 0.006; // the counter is a hair above the backdrop, so it can just be felt
   const LAMP_H = 9;
   const BULB = d.vec3f(1.0, 0.85, 0.6); // warm tungsten-sunlight, about 2800 K
 
@@ -444,6 +437,38 @@ export function createRenderer(
     const tanA = std.sqrt(std.max(1 - cosA * cosA, 0)) / std.max(cosA, 0.001);
     const cone = 1 - std.smoothstep(u.spot2Tan * 0.3, u.spot2Tan, tanA);
     return cone * std.sqrt(cone) * u.spot2Int * std.select(d.f32(0), d.f32(1), cosA > 0);
+  };
+
+  /** the visible shaft of the main lamp hanging over the bell */
+  const beamMain = (ro: d.v3f, rd: d.v3f, tEnd: number, pxSeed: number) => {
+    'use gpu';
+    const u = frame.$;
+    // the shaft is inside a cylinder around the vertical axis: skip rays that miss it
+    const rMax = (LAMP_H + 0.5) * u.spotOut;
+    const a = std.dot(rd.xz, rd.xz);
+    const b = std.dot(ro.xz, rd.xz);
+    const c = std.dot(ro.xz, ro.xz) - rMax * rMax;
+    let acc = d.f32(0);
+    const disc = b * b - a * c;
+    if (disc > 0 && a > 0.000001) {
+      const sq = std.sqrt(disc);
+      const t0 = std.max((-b - sq) / a, 0);
+      const t1 = std.min((-b + sq) / a, tEnd);
+      if (t1 > t0) {
+        const dt = (t1 - t0) / 14;
+        for (let i = 0; i < 14; i++) {
+          const q = ro + rd * (t0 + (d.f32(i) + pxSeed) * dt);
+          if (q.y > 0 && q.y < LAMP_H) {
+            const tanT = std.length(q.xz) / (LAMP_H - q.y);
+            const cone = 1 - std.smoothstep(u.spotIn, u.spotOut, tanT);
+            const dens = 0.55 + 0.45 / (1 + q.y * q.y * 0.35); // dust hangs lower
+            acc += cone * dens;
+          }
+        }
+        acc = acc * dt * 0.02;
+      }
+    }
+    return acc;
   };
 
   /** in-scattering along a view ray: the visible beam of the second lamp */
@@ -743,39 +768,17 @@ export function createRenderer(
     const light = ((0.5 + 0.14 * n.y) * ao + 0.34 * wrap * sh + 0.34 * fill * ao) * vgrad;
     let col = albedo * light;
 
-    // acrylic gloss: a clear, hard coat over the print. Mirror reflection of the studio and
-    // of the lit floor in front of the counter, strong Fresnel at glancing angles, and a
-    // broad glossy highlight plus a tight glint from the second lamp.
-    const r = std.reflect(rd, nCoat);
+    // matt tiles: no coat, no mirror, no glint. Just diffuse light on a flat black face.
     const nv = std.clamp(std.dot(nCoat, v), 0, 1);
-    const fres = 0.08 + 0.92 * std.pow(1 - nv, 5);
-    col += d.vec3f(studio(r, 0.03)) * fres * 2.64 * ao * faceAmt;
-    // acrylic edges catch and carry light like a thick clear slab
-    col += d.vec3f(0.07, 0.075, 0.085) * (1 - faceAmt) * (0.4 + 0.6 * std.pow(1 - nv, 2));
+    // card edges stay a touch lighter so the slab still reads
+    col += d.vec3f(0.05, 0.052, 0.058) * (1 - faceAmt) * (0.4 + 0.6 * std.pow(1 - nv, 2));
 
     const l2 = u.spot2Pos - p;
     const l2n = l2 / std.length(l2);
     const diff2 = std.max(std.dot(n, l2n), 0) * spot2Cone(p);
     const litMain = (1 - AMB_COUNTER) * std.min(spotLight(p), 1);
     const litBulb = diff2 * 1.2;
-
-    // the polished face mirrors the pool of light on the floor in front of it
-    let mirror = d.vec3f(AMB_BG);
-    if (r.y < -0.02) {
-      const hp = p + r * (-p.y / r.y);
-      mirror = d.vec3f((AMB_BG + (1 - AMB_BG) * std.min(spotLight(hp), 1)) * 0.82) + BULB * spot2Cone(hp) * 0.25;
-    }
-
-    const hv = std.normalize(l2n + v);
-    const ndh = std.max(std.dot(nCoat, hv), 0);
-    const lamp2 = spot2Cone(p) * faceAmt;
-    const glint = std.pow(ndh, 160) * lamp2;
-    const sheen = std.pow(ndh, 18) * lamp2 * 0.36;
-    return (
-      col * (d.vec3f(AMB_COUNTER) + BULB * (litMain + litBulb)) +
-      mirror * fres * 0.35 * faceAmt * ao +
-      BULB * (glint * 16.8 + sheen)
-    );
+    return col * (d.vec3f(AMB_COUNTER) + BULB * (litMain + litBulb));
   };
 
   const floorShade = (p: d.v3f) => {
@@ -804,140 +807,8 @@ export function createRenderer(
     res = res * (1 - 0.26 * sH * sX);
     const litMain = (1 - AMB_BG) * std.min(spotLight(p), 1);
     const litBulb = spot2Cone(p) * 0.3;
-    // warm light thrown off the polished brass
-    const cuv = p.xz / (2 * CAU_R) + 0.5;
-    const cs = std.textureSampleLevel(causticSampled.$, causticSampler.$, cuv, 0).x;
-    const inGrid = std.step(0, cuv.x) * std.step(cuv.x, 1) * std.step(0, cuv.y) * std.step(cuv.y, 1);
-    return d.vec3f(res * 0.82) * (d.vec3f(AMB_BG) + BULB * (litMain + litBulb)) + d.vec3f(1.0, 0.78, 0.46) * cs * inGrid;
+    return d.vec3f(res * 0.82) * (d.vec3f(AMB_BG) + BULB * (litMain + litBulb));
   };
-
-  // --------------------------------------------------------------------------
-  // caustics: light the polished brass throws onto the floor.
-  // 1. clear, 2. splat photons (lamp -> bell -> floor, atomically), 3. blur into a texture.
-
-  const photonGrid = root.createMutable(d.arrayOf(d.atomic(d.u32), CAU_N * CAU_N));
-  const causticTexture = root
-    .createTexture({ size: [CAU_N, CAU_N], format: 'rgba16float' })
-    .$usage('sampled', 'storage');
-  const causticSampled = causticTexture.createView(d.texture2d(d.f32));
-  const causticSampler = root.createSampler({
-    magFilter: 'linear',
-    minFilter: 'linear',
-    addressModeU: 'clamp-to-edge',
-    addressModeV: 'clamp-to-edge',
-  });
-  const causticLayout = tgpu.bindGroupLayout({
-    out: { storageTexture: d.textureStorage2d('rgba16float', 'write-only') },
-  });
-  const causticGroup = root.createBindGroup(causticLayout, { out: causticTexture });
-
-  const clearPhotons = tgpu.computeFn({
-    workgroupSize: [64],
-    in: { gid: d.builtin.globalInvocationId },
-  })(({ gid }) => {
-    'use gpu';
-    if (gid.x >= CAU_N * CAU_N) {
-      return;
-    }
-    std.atomicStore(photonGrid.$[gid.x], 0);
-  });
-
-  const splatPhotons = tgpu.computeFn({
-    workgroupSize: [8, 8],
-    in: { gid: d.builtin.globalInvocationId },
-  })(({ gid }) => {
-    'use gpu';
-    const u = frame.$;
-    const jit = d.vec2f(hash21(d.vec2f(gid.xy)), hash21(d.vec2f(gid.yx) + d.vec2f(17.3, 5.1)));
-    const f = (d.vec2f(gid.xy) + jit) / CAU_PH;
-    const o = d.vec3f((f.x * 2 - 1) * CAU_EMIT, CAU_PLANE_Y, (f.y * 2 - 1) * CAU_EMIT);
-    const rd = std.normalize(o - d.vec3f(0, LAMP_H, 0));
-
-    // bounding sphere of the bell
-    const bc = o - d.vec3f(0, 0.72, 0);
-    const bq = std.dot(bc, rd);
-    const bdisc = bq * bq - (std.dot(bc, bc) - 1.58 * 1.58);
-    if (bdisc <= 0) {
-      return;
-    }
-    const sq = std.sqrt(bdisc);
-    let t = std.max(-bq - sq, 0);
-    const tEnd = -bq + sq;
-    let hit = false;
-    let mat = d.f32(0);
-    for (let i = 0; i < 56; i++) {
-      const m = bellMap(o + rd * t, u.press, u.tilt, u.lift, 1);
-      if (m.x < 0.002) {
-        hit = true;
-        mat = m.y;
-        break;
-      }
-      t += m.x * 0.95;
-      if (t > tEnd) {
-        break;
-      }
-    }
-    if (!hit || mat > 2.5 || (mat > 1.5 && mat < 2.5)) {
-      return;
-    }
-    const p = o + rd * t;
-    const n = calcNormalBell(p, 0.003);
-    const r = std.reflect(rd, n);
-    if (r.y > -0.03) {
-      return;
-    }
-    const tf = -p.y / r.y;
-    const h = p + r * tf;
-    const cu = (h.xz / (2 * CAU_R) + 0.5) * CAU_N;
-    if (cu.x < 0 || cu.y < 0 || cu.x >= CAU_N || cu.y >= CAU_N) {
-      return;
-    }
-    const nv = std.clamp(std.dot(n, -rd), 0, 1);
-    const fres = 0.62 + 0.38 * std.pow(1 - nv, 5);
-    const tanT = std.length(o.xz) / (LAMP_H - CAU_PLANE_Y);
-    const lampI = 1 - std.smoothstep(u.spotIn, u.spotOut, tanT);
-    const w = fres * lampI * std.sqrt(lampI);
-    const idx = d.u32(cu.y) * d.u32(CAU_N) + d.u32(cu.x);
-    std.atomicAdd(photonGrid.$[idx], d.u32(w * CAU_FIX));
-  });
-
-  const resolvePhotons = tgpu.computeFn({
-    workgroupSize: [8, 8],
-    in: { gid: d.builtin.globalInvocationId },
-  })(({ gid }) => {
-    'use gpu';
-    // density probe: dense areas (the bright fan near the bell) get a tight kernel,
-    // sparse areas get a wide one so photon noise melts away
-    let dens = d.f32(0);
-    for (let j = -1; j <= 1; j++) {
-      for (let i = -1; i <= 1; i++) {
-        const x = std.clamp(d.i32(gid.x) + i, 0, CAU_N - 1);
-        const y = std.clamp(d.i32(gid.y) + j, 0, CAU_N - 1);
-        dens += d.f32(std.atomicLoad(photonGrid.$[d.u32(y) * d.u32(CAU_N) + d.u32(x)])) / CAU_FIX;
-      }
-    }
-    const sig2 = std.select(d.f32(16), d.f32(2.4), dens > 22);
-    let sum = d.f32(0);
-    let wsum = d.f32(0);
-    for (let j = -6; j <= 6; j++) {
-      for (let i = -6; i <= 6; i++) {
-        const x = d.i32(gid.x) + i;
-        const y = d.i32(gid.y) + j;
-        if (x >= 0 && y >= 0 && x < CAU_N && y < CAU_N) {
-          const wgt = std.exp(-d.f32(i * i + j * j) / sig2);
-          sum += d.f32(std.atomicLoad(photonGrid.$[d.u32(y) * d.u32(CAU_N) + d.u32(x)])) * wgt;
-          wsum += wgt;
-        }
-      }
-    }
-    // photons -> radiance: (photon area / cell area) * lamp strength
-    const radiance = (sum / std.max(wsum, 1) / CAU_FIX) * 0.0034 * 9.0;
-    std.textureStore(causticLayout.$.out, d.vec2u(gid.x, gid.y), d.vec4f(radiance, 0, 0, 1));
-  });
-
-  const clearPipeline = root.createComputePipeline({ compute: clearPhotons });
-  const splatPipeline = root.createComputePipeline({ compute: splatPhotons });
-  const resolveCausticPipeline = root.createComputePipeline({ compute: resolvePhotons });
 
   // --------------------------------------------------------------------------
   // pass 1: the studio. `trace` shades one ray through screen position `uv`; the
@@ -1022,11 +893,6 @@ export function createRenderer(
       }
     } else if (tFloor < 119) {
       col = floorShade(ro + rd * tFloor);
-    }
-    if (u.spot2Int > 0.002) {
-      const px = uv * u.res;
-      const seed = std.fract(52.9829189 * std.fract(0.06711056 * px.x + 0.00583715 * px.y));
-      col += BULB * beamScatter(ro, rd, std.min(depth, 48), seed);
     }
     return d.vec4f(col, depth);
   };
@@ -1196,11 +1062,46 @@ export function createRenderer(
   let moteGroup = root.createBindGroup(postLayout, { scene: moteTexture });
   let moteRender = moteTexture.createView('render');
 
+  // The light shafts are smooth, so they are marched at half resolution against the
+  // scene depth, then added back in the blit with a bilinear upsample.
+  let beamTexture = root.createTexture({ size: [4, 4], format: 'rgba16float' }).$usage('sampled', 'render');
+  let beamRender = beamTexture.createView('render');
+  const blitLayout = tgpu.bindGroupLayout({
+    scene: { texture: d.texture2d(d.f32) },
+    beam: { texture: d.texture2d(d.f32) },
+  });
+  let blitGroup = root.createBindGroup(blitLayout, { scene: resolvedTexture, beam: beamTexture });
+
+  const beamPipeline = root.createRenderPipeline({
+    vertex: common.fullScreenTriangle,
+    fragment: tgpu.fragmentFn({ in: { uv: d.vec2f }, out: d.vec4f })(({ uv }) => {
+      'use gpu';
+      const u = frame.$;
+      const aspect = u.res.x / u.res.y;
+      const ndc = d.vec2f(uv.x * 2 - 1, 1 - uv.y * 2);
+      const ro = u.camPos;
+      const rd = std.normalize(
+        u.camFwd + u.camRight * (ndc.x * aspect * u.tanHalf) + u.camUp * (ndc.y * u.tanHalf),
+      );
+      const depth = std.min(std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv, 0).w, 48);
+      const px = uv * u.res;
+      const seed = std.fract(52.9829189 * std.fract(0.06711056 * px.x + 0.00583715 * px.y));
+      let light = BULB * beamMain(ro, rd, depth, seed);
+      if (u.spot2Int > 0.002) {
+        light += BULB * beamScatter(ro, rd, depth, seed);
+      }
+      return d.vec4f(light, 0);
+    }),
+    targets: { format: 'rgba16float' },
+  });
+
   const blitPipeline = root.createRenderPipeline({
     vertex: common.fullScreenTriangle,
     fragment: tgpu.fragmentFn({ in: { uv: d.vec2f }, out: d.vec4f })(({ uv }) => {
       'use gpu';
-      return std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv, 0);
+      const base = std.textureSampleLevel(blitLayout.$.scene, linearSampler.$, uv, 0);
+      const beam = std.textureSampleLevel(blitLayout.$.beam, linearSampler.$, uv, 0);
+      return d.vec4f(base.xyz + beam.xyz, base.w);
     }),
     targets: { format: 'rgba16float' },
   });
@@ -1283,12 +1184,18 @@ export function createRenderer(
     resolvedTexture.destroy();
     sceneTexture = root.createTexture({ size: [width, height], format: 'rgba16float' }).$usage('sampled', 'render');
     resolvedTexture = root.createTexture({ size: [width, height], format: 'rgba16float' }).$usage('sampled', 'render');
+    beamTexture.destroy();
+    beamTexture = root
+      .createTexture({ size: [Math.max(2, Math.ceil(width / 2)), Math.max(2, Math.ceil(height / 2))], format: 'rgba16float' })
+      .$usage('sampled', 'render');
+    beamRender = beamTexture.createView('render');
     moteTexture.destroy();
     moteTexture = root.createTexture({ size: [width, height], format: 'rgba16float' }).$usage('sampled', 'render');
     moteGroup = root.createBindGroup(postLayout, { scene: moteTexture });
     moteRender = moteTexture.createView('render');
     sceneGroup = root.createBindGroup(postLayout, { scene: sceneTexture });
     resolvedGroup = root.createBindGroup(postLayout, { scene: resolvedTexture });
+    blitGroup = root.createBindGroup(blitLayout, { scene: resolvedTexture, beam: beamTexture });
     sceneRender = sceneTexture.createView('render');
     resolvedRender = resolvedTexture.createView('render');
   }
@@ -1301,25 +1208,19 @@ export function createRenderer(
         scenePipeline.initAsync(),
         resolvePipeline.initAsync(),
         postPipeline.initAsync(),
-        clearPipeline.initAsync?.(),
-        splatPipeline.initAsync?.(),
-        resolveCausticPipeline.initAsync?.(),
         blitPipeline.initAsync?.(),
+        beamPipeline.initAsync?.(),
         motePipeline.initAsync?.(),
       ]);
     },
     /** `scene` false = idle frame: reuse the last resolved image and only redraw the motes */
-    render(encoder: ReturnType<typeof root.createCommandEncoder>, caustics: boolean, scene = true) {
+    render(encoder: ReturnType<typeof root.createCommandEncoder>, scene = true) {
       if (scene) {
-        if (caustics) {
-          clearPipeline.with(encoder).dispatchWorkgroups(Math.ceil((CAU_N * CAU_N) / 64));
-          splatPipeline.with(encoder).dispatchWorkgroups(CAU_PH / 8, CAU_PH / 8);
-          resolveCausticPipeline.with(encoder).with(causticGroup).dispatchWorkgroups(CAU_N / 8, CAU_N / 8);
-        }
         scenePipeline.with(encoder).withColorAttachment({ view: sceneRender }).draw(3);
         resolvePipeline.with(encoder).with(sceneGroup).withColorAttachment({ view: resolvedRender }).draw(3);
+        beamPipeline.with(encoder).with(sceneGroup).withColorAttachment({ view: beamRender }).draw(3);
       }
-      blitPipeline.with(encoder).with(resolvedGroup).withColorAttachment({ view: moteRender }).draw(3);
+      blitPipeline.with(encoder).with(blitGroup).withColorAttachment({ view: moteRender }).draw(3);
       motePipeline
         .with(encoder)
         .with(sceneGroup)
