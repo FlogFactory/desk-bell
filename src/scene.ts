@@ -840,7 +840,7 @@ export function createRenderer(
     const dxo = std.max(std.abs(p.x + frame.$.cshift) - halfW, 0);
     const dzo = std.max(std.abs(p.z - (CTR.z - 0.09)) - 0.12, 0);
     const edge = std.length(d.vec2f(dxo, dzo));
-    res = res * (1 - 0.4 * std.exp(-edge * 5.0));
+    let occl = 1 - 0.4 * std.exp(-edge * 5.0);
     const tl = (CTR.z - p.z) / KEY_DIR.z;
     const h = KEY_DIR.y * tl;
     const x = p.x + KEY_DIR.x * tl + frame.$.cshift;
@@ -848,15 +848,17 @@ export function createRenderer(
     const top = std.select(CTR.cardH, 3 * CTR.cardH + 2 * (ROWP - CTR.cardH), stk);
     const sH = std.smoothstep(-0.3, 0.3, h) * (1 - std.smoothstep(top - pen, top + pen, h));
     const sX = 1 - std.smoothstep(halfW - pen, halfW + pen, std.abs(x));
-    res = res * (1 - 0.26 * sH * sX);
+    occl = occl * (1 - 0.26 * sH * sX);
     const ab = frame.$.bgAmb;
     const litMain = (1 - ab) * std.min(spotLight(p), 1);
     const litBulb = spot2Cone(p) * 0.3;
     // the warm light the polished brass throws onto the floor (a static, baked texture)
     const cuv = p.xz / (2 * CAU_R) + 0.5;
     const cs = std.textureSampleLevel(causticSampled.$, causticSampler.$, cuv, 0).x;
-    const inGrid = std.step(0, cuv.x) * std.step(cuv.x, 1) * std.step(0, cuv.y) * std.step(cuv.y, 1);
-    return d.vec3f(res * 0.82) * (d.vec3f(ab) + BULB * (litMain + litBulb)) + BULB * cs * inGrid;
+    const edgeDist = std.min(std.min(cuv.x, 1 - cuv.x), std.min(cuv.y, 1 - cuv.y));
+    const inGrid = std.smoothstep(0, 0.12, edgeDist); // fade out toward the grid border: no visible square
+    // ambient is the same everywhere, exactly the backdrop's level, so the floor melts into the dark
+    return d.vec3f(ab * 1.04 * 0.82) + BULB * (litMain + litBulb) * (res * 0.82 * occl) + BULB * cs * inGrid;
   };
 
   // --------------------------------------------------------------------------
@@ -1073,7 +1075,7 @@ export function createRenderer(
       }
     }
 
-    let col = d.vec3f(1.04 * u.bgAmb);
+    let col = d.vec3f(1.04 * 0.82 * u.bgAmb);
     let depth = d.f32(tFloor);
     if (tHit < tFloor) {
       const p = ro + rd * tHit;
@@ -1280,29 +1282,6 @@ export function createRenderer(
       const px = uv * u.res;
       const seed = std.fract(52.9829189 * std.fract(0.06711056 * px.x + 0.00583715 * px.y));
       let light = BULB * beamMain(ro, rd, depth, seed);
-      // bloom of the digits' backlight: the glyphs blurred at a few radii on the counter's
-      // plane, so the glow spills past the tiles into the surrounding dark
-      if (u.glow > 0.003 && rd.z < -0.001) {
-        const tp = (CTR.z + 0.02 - ro.z) / rd.z;
-        if (tp > 0 && tp < depth + 0.3) {
-          const hp = foldCounter(ro + rd * tp, u.stack, u.cshift);
-          let acc = d.f32(0);
-          for (let k = 0; k < 9; k++) {
-            const a = d.f32(k) * 0.7853982;
-            const r = std.select(d.f32(0.34), d.f32(0.15), k % 2 === 0);
-            const off = std.select(d.vec2f(std.cos(a), std.sin(a)) * r, d.vec2f(0), k === 8);
-            const q = d.vec3f(hp.x + off.x, hp.y + off.y, hp.z);
-            const sq = std.clamp(slotAt(q.x), 0, 10);
-            const sl = u.slots[d.u32(sq)];
-            const dg = std.select(sl.x, sl.y, q.y > CTR.y);
-            const qk = sq - 4 * std.floor(sq / 4);
-            const quv = d.vec2f((q.x - slotCenterX(sq)) / CTR.cardW + 0.5, 0.5 - (q.y - CTR.y) / CTR.cardH);
-            const wk = std.select(d.f32(0.07), d.f32(0.28), k === 8);
-            acc += glyph(dg, quv, d.f32(2)) * wk * std.select(d.f32(1), d.f32(0), qk > 2.5);
-          }
-          light += d.vec3f(1.0, 0.94, 0.84) * acc * u.glow * 0.1;
-        }
-      }
       if (u.spot2Int > 0.002) {
         light += BULB * beamScatter(ro, rd, depth, seed);
       }

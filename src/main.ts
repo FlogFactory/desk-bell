@@ -315,14 +315,36 @@ async function boot() {
       z = z2;
       return [pivot[0] + x, pivot[1] + y, pivot[2] + z];
     };
-    // opening shot: start far back at desk level and glide in to the framed view
+    // Opening shot: start far back at desk level and glide in. Each part of the move has its
+    // own curve, so it feels like a hand-flown dolly rather than one mechanical ease:
+    //  - the approach decelerates (fast, then settles),
+    //  - the camera rises late, once it has closed most of the distance,
+    //  - the aim lags a touch behind the body,
+    //  - a little sideways drift and bob that die away by the end.
     const k = Math.min(1, introT / INTRO);
-    const e = k * k * k * (k * (k * 6 - 15) + 10); // smootherstep
+    const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+    const smooth = (v: number) => v * v * (3 - 2 * v);
+    const approach = 1 - Math.pow(1 - k, 3.4);
+    const rise = smooth(clamp01((k - 0.2) / 0.8));
+    const look = smooth(clamp01((k - 0.08) / 0.92));
+    const life = (1 - k) * (1 - k);
+    const sway = Math.sin(k * 5.2) * 0.55 * life;
+    const bob = Math.sin(k * 7.4 + 0.6) * 0.07 * life;
     const startPos = [0, 0.85, base.pos[2] + 15];
     const startAim = [0, 0.95, 0];
-    const mix = (a: number[], b: number[]) => a.map((v, i) => v + (b[i] - v) * e);
-    const pos = orbit(mix(startPos, base.pos));
-    const aim = orbit(mix(startAim, base.aim));
+    const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+    const rawPos = [
+      lerp(startPos[0], base.pos[0], approach) + sway,
+      lerp(startPos[1], base.pos[1], rise) + bob,
+      lerp(startPos[2], base.pos[2], approach),
+    ];
+    const rawAim = [
+      lerp(startAim[0], base.aim[0], look) + sway * 0.4,
+      lerp(startAim[1], base.aim[1], look),
+      lerp(startAim[2], base.aim[2], look),
+    ];
+    const pos = orbit(rawPos);
+    const aim = orbit(rawAim);
     const { f, rgt, up } = basis(pos, aim);
     return { pos, f, rgt, up, tanHalf: base.tanHalf, aspect };
   }
