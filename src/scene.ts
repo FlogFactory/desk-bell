@@ -450,7 +450,7 @@ export function createRenderer(
   const KEY_DIR = std.normalize(d.vec3f(-0.2, 1.0, 0.16));
 
   // The studio is dark. One soft spotlight hangs above the bell; ringing widens it.
-  const AMB_BG = 0.0085; // unlit floor / backdrop
+  const AMB_BG = 0.00425; // unlit floor / backdrop
   const AMB_COUNTER = 0.006; // the counter is a hair above the backdrop, so it can just be felt
   const LAMP_H = 9;
   const BULB = d.vec3f(1.0, 0.85, 0.6); // warm tungsten-sunlight, about 2800 K
