@@ -1171,21 +1171,10 @@ export function createRenderer(
     const u = frame.$;
     const far = (u.cocFar * (depth - focus)) / depth;
     const near = (u.cocNear * (focus - depth)) / depth;
-    return std.clamp(std.select(near, far, depth > focus), 0, 36) * scale;
+    return std.clamp(std.select(near, far, depth > focus), 0, 14) * scale;
   };
 
-  // The big blur is gathered at HALF resolution (a quarter of the cost), then blended over the
-  // sharp frame by how out of focus each pixel is, plus a coverage term so blurred things
-  // spill softly over sharp neighbours.
-  let dofTexture = root.createTexture({ size: [2, 2], format: 'rgba16float' }).$usage('sampled', 'render');
-  let dofRender = dofTexture.createView('render');
-  const postLayout2 = tgpu.bindGroupLayout({
-    scene: { texture: d.texture2d(d.f32) },
-    dof: { texture: d.texture2d(d.f32) },
-  });
-  let postGroup2: ReturnType<typeof root.createBindGroup>;
-
-  const dofPipeline = root.createRenderPipeline({
+  const postPipeline = root.createRenderPipeline({
     vertex: common.fullScreenTriangle,
     fragment: tgpu.fragmentFn({ in: { uv: d.vec2f }, out: d.vec4f })(({ uv }) => {
       'use gpu';
@@ -1193,7 +1182,7 @@ export function createRenderer(
       const texel = d.vec2f(1) / u.res;
       const centre = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv, 0);
       const cocC = cocOf(centre.w, u.focus, u.cocScale);
-      const maxR = 36 * u.cocScale;
+      const maxR = 12 * u.cocScale;
 
       // interleaved gradient noise rotates the spiral per pixel
       const px = uv * u.res;
@@ -1220,9 +1209,9 @@ export function createRenderer(
       let acc = centre.xyz * 1.0;
       let wsum = d.f32(1);
       if (probeDiff > 0.006 && probeCoc > 0.5) {
-        for (let i = 0; i < 72; i++) {
+        for (let i = 0; i < 44; i++) {
           const fi = d.f32(i) + 0.5;
-          const rr = std.sqrt(fi / 72) * maxR;
+          const rr = std.sqrt(fi / 44) * maxR;
           const a = fi * 2.3999632 + rot;
           const off = d.vec2f(std.cos(a), std.sin(a)) * rr;
           const s = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv + off * texel, 0);
@@ -1236,23 +1225,7 @@ export function createRenderer(
           wsum += w;
         }
       }
-      // blurred-colour estimate and how much of this pixel's light came from other pixels
-      return d.vec4f(acc / wsum, (wsum - 1) / wsum);
-    }),
-    targets: { format: 'rgba16float' },
-  });
-
-  const postPipeline = root.createRenderPipeline({
-    vertex: common.fullScreenTriangle,
-    fragment: tgpu.fragmentFn({ in: { uv: d.vec2f }, out: d.vec4f })(({ uv }) => {
-      'use gpu';
-      const u = frame.$;
-      const centre = std.textureSampleLevel(postLayout2.$.scene, linearSampler.$, uv, 0);
-      const cocC = cocOf(centre.w, u.focus, u.cocScale);
-      const dofC = std.textureSampleLevel(postLayout2.$.dof, linearSampler.$, uv, 0);
-      const px = uv * u.res;
-      const wBlur = std.max(std.smoothstep(0.3, 2.5, cocC), dofC.w);
-      let c = centre.xyz + (dofC.xyz - centre.xyz) * wBlur;
+      let c = acc / wsum;
 
       // soft shoulder so the whites land exactly on paper-white, not clipped
       const over = std.max(c - 0.82, d.vec3f(0));
@@ -1404,8 +1377,6 @@ export function createRenderer(
 
   // --------------------------------------------------------------------------
 
-  postGroup2 = root.createBindGroup(postLayout2, { scene: moteTexture, dof: dofTexture });
-
   function resize(width: number, height: number) {
     sceneTexture.destroy();
     resolvedTexture.destroy();
@@ -1416,16 +1387,10 @@ export function createRenderer(
       .createTexture({ size: [Math.max(2, Math.ceil(width / 2)), Math.max(2, Math.ceil(height / 2))], format: 'rgba16float' })
       .$usage('sampled', 'render');
     beamRender = beamTexture.createView('render');
-    dofTexture.destroy();
-    dofTexture = root
-      .createTexture({ size: [Math.max(2, Math.ceil(width / 2)), Math.max(2, Math.ceil(height / 2))], format: 'rgba16float' })
-      .$usage('sampled', 'render');
-    dofRender = dofTexture.createView('render');
     moteTexture.destroy();
     moteTexture = root.createTexture({ size: [width, height], format: 'rgba16float' }).$usage('sampled', 'render');
     moteGroup = root.createBindGroup(postLayout, { scene: moteTexture });
     moteRender = moteTexture.createView('render');
-    postGroup2 = root.createBindGroup(postLayout2, { scene: moteTexture, dof: dofTexture });
     sceneGroup = root.createBindGroup(postLayout, { scene: sceneTexture });
     resolvedGroup = root.createBindGroup(postLayout, { scene: resolvedTexture });
     blitGroup = root.createBindGroup(blitLayout, { scene: resolvedTexture, beam: beamTexture });
@@ -1473,7 +1438,6 @@ export function createRenderer(
         scenePipeline.initAsync(),
         resolvePipeline.initAsync(),
         postPipeline.initAsync(),
-        dofPipeline.initAsync?.(),
         blitPipeline.initAsync?.(),
         beamPipeline.initAsync?.(),
         motePipeline.initAsync?.(),
@@ -1493,8 +1457,7 @@ export function createRenderer(
         .with(sceneGroup)
         .withColorAttachment({ view: moteRender, loadOp: 'load' })
         .draw(6, MOTES);
-      dofPipeline.with(encoder).with(moteGroup).withColorAttachment({ view: dofRender }).draw(3);
-      timed(postPipeline, 5).with(encoder).with(postGroup2).withColorAttachment({ view: context }).draw(3);
+      timed(postPipeline, 5).with(encoder).with(moteGroup).withColorAttachment({ view: context }).draw(3);
     },
   };
 }
