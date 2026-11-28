@@ -450,7 +450,7 @@ export function createRenderer(
   const KEY_DIR = std.normalize(d.vec3f(-0.2, 1.0, 0.16));
 
   // The studio is dark. One soft spotlight hangs above the bell; ringing widens it.
-  const AMB_BG = 0.00425; // unlit floor / backdrop
+  const AMB_BG = 0.0; // the backdrop is pure black // unlit floor / backdrop
   const AMB_COUNTER = 0.006; // the counter is a hair above the backdrop, so it can just be felt
   const LAMP_H = 9;
   const BULB = d.vec3f(1.0, 0.85, 0.6); // warm tungsten-sunlight, about 2800 K
@@ -640,7 +640,7 @@ export function createRenderer(
     const patina = vnoise(d.vec2f(p.x * 4.0 + p.y * 7.0, p.z * 4.0 - p.y * 5.0));
     tint = 0.9 + 0.1 * patina;
     const fpx = (t * 2 * u.tanHalf) / u.res.y;
-    const bumpK = std.select(std.select(d.f32(0.06), d.f32(0.16), mat < 2.5), d.f32(0.21), mat < 1.5);
+    const bumpK = std.select(std.select(d.f32(0.03), d.f32(0.08), mat < 2.5), d.f32(0.105), mat < 1.5);
     n = bumpNormal(p, n, bumpK, fpx);
 
     if (mat < 1.5) {
@@ -1224,7 +1224,8 @@ export function createRenderer(
       c = c * u.fade;
 
       // static, very light dither (stops banding without shimmering)
-      const g = (hash21(px) - 0.5) * 0.006;
+      // dither only where there is light, so true black stays true black
+      const g = (hash21(px) - 0.5) * 0.006 * std.clamp(std.max(c.x, std.max(c.y, c.z)) * 60, 0, 1);
       c += d.vec3f(g);
 
       let srgb = std.pow(std.clamp(c, d.vec3f(0), d.vec3f(1)), d.vec3f(1 / 2.2));

@@ -69,7 +69,7 @@ async function boot() {
   // phones: fewer pixels, a smaller texture and a lighter bake, so it stays smooth
   const mobile =
     matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) < 700;
-  const [atlas, bump] = await Promise.all([makeGlyphAtlas(), makeBrassBump(mobile ? 1024 : 2048)]);
+  const [atlas, bump] = await Promise.all([makeGlyphAtlas(), makeBrassBump(mobile ? 512 : 1024)]);
   const r = createRenderer(root, context, format, atlas, bump, { photons: mobile ? 1536 : 3072 });
 
   const audio = new BellAudio();
