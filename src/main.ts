@@ -641,6 +641,7 @@ async function boot() {
       flipping: busy ? 1 : 0,
       stack: stacked(canvasW / canvasH) ? 1 : 0,
       cshift: fb.shift,
+      glow: ease,
       aaSamples: settling ? (mobile ? 16 : 36) : mobile ? 4 : 8,
       spotIn: 0.27, // ~90% sharp: a hair of feather at the rim
       spotOut: 0.33,

@@ -62,6 +62,7 @@ export const Frame = d.struct({
   flipping: d.f32,
   aaSamples: d.f32,
   stack: d.f32, // (unused: the stacked layout is switched off)
+  glow: d.f32, // 0..1: the digits' backlight, up while the bell is ringing
   cshift: d.f32, // phones: the counter slides left so its last digits stay in frame
   spotIn: d.f32, // spotlight cone, as tan(angle) from the lamp straight above the bell
   spotOut: d.f32,
@@ -450,8 +451,8 @@ export function createRenderer(
   const KEY_DIR = std.normalize(d.vec3f(-0.2, 1.0, 0.16));
 
   // The studio is dark. One soft spotlight hangs above the bell; ringing widens it.
-  const AMB_BG = 0.0; // the backdrop is pure black // unlit floor / backdrop
-  const AMB_COUNTER = 0.006; // the counter is a hair above the backdrop, so it can just be felt
+  const AMB_BG = 0.0002; // the backdrop is a whisper above black (~2% grey on screen) // unlit floor / backdrop
+  const AMB_COUNTER = 0.0018; // at rest the digits are all but imperceptible // the counter is a hair above the backdrop, so it can just be felt
   const LAMP_H = 9;
   const BULB = d.vec3f(1.0, 0.85, 0.6); // warm tungsten-sunlight, about 2800 K
 
@@ -815,7 +816,10 @@ export function createRenderer(
     const diff2 = std.max(std.dot(n, l2n), 0) * spot2Cone(p);
     const litMain = (1 - AMB_COUNTER) * std.min(spotLight(p), 1);
     const litBulb = diff2 * 1.2;
-    return col * (d.vec3f(AMB_COUNTER) + BULB * (litMain + litBulb));
+    // backlight: the white numerals glow dimly from behind, with a soft halo bleeding onto the black
+    const halo = glyph(digit, uv, d.f32(4));
+    const backlight = d.vec3f(1.0, 0.94, 0.84) * (inkAmt * 0.13 + halo * 0.05) * u.glow * faceAmt;
+    return col * (d.vec3f(AMB_COUNTER) + BULB * (litMain + litBulb)) + backlight;
   };
 
   const floorShade = (p: d.v3f) => {
