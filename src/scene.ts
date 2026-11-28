@@ -421,8 +421,8 @@ export function createRenderer(
   const KEY_DIR = std.normalize(d.vec3f(-0.2, 1.0, 0.16));
 
   // The studio is dark. One soft spotlight hangs above the bell; ringing widens it.
-  const AMB_BG = 0.018; // unlit floor / backdrop
-  const AMB_COUNTER = 0.034; // the counter is a hair above the backdrop, so it can just be felt
+  const AMB_BG = 0.0144; // unlit floor / backdrop
+  const AMB_COUNTER = 0.008; // the counter is a hair above the backdrop, so it can just be felt
   const LAMP_H = 9;
   const BULB = d.vec3f(1.0, 0.85, 0.6); // warm tungsten-sunlight, about 2800 K
 
@@ -750,7 +750,7 @@ export function createRenderer(
     const r = std.reflect(rd, nCoat);
     const nv = std.clamp(std.dot(nCoat, v), 0, 1);
     const fres = 0.08 + 0.92 * std.pow(1 - nv, 5);
-    col += d.vec3f(studio(r, 0.03)) * fres * 2.2 * ao * faceAmt;
+    col += d.vec3f(studio(r, 0.03)) * fres * 2.64 * ao * faceAmt;
     // acrylic edges catch and carry light like a thick clear slab
     col += d.vec3f(0.07, 0.075, 0.085) * (1 - faceAmt) * (0.4 + 0.6 * std.pow(1 - nv, 2));
 
@@ -771,11 +771,11 @@ export function createRenderer(
     const ndh = std.max(std.dot(nCoat, hv), 0);
     const lamp2 = spot2Cone(p) * faceAmt;
     const glint = std.pow(ndh, 160) * lamp2;
-    const sheen = std.pow(ndh, 18) * lamp2 * 0.3;
+    const sheen = std.pow(ndh, 18) * lamp2 * 0.36;
     return (
       col * (d.vec3f(litMain) + BULB * litBulb) +
-      mirror * fres * 1.6 * faceAmt * ao +
-      BULB * (glint * 14 + sheen)
+      mirror * fres * 0.35 * faceAmt * ao +
+      BULB * (glint * 16.8 + sheen)
     );
   };
 

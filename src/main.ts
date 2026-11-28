@@ -555,8 +555,8 @@ async function boot() {
       hover,
       flipping: busy ? 1 : 0,
       aaSamples: settling ? 36 : 8,
-      spotIn: 0.155, // half the penumbra of the original: a crisper-edged pool
-      spotOut: 0.385,
+      spotIn: 0.2125, // quarter of the original penumbra: a crisp-edged pool
+      spotOut: 0.3275,
       spot2Pos: d.vec3f(lamp[0], lamp[1], lamp[2]),
       spot2Int: beamT * beamT * (3 - 2 * beamT),
       spot2Dir: d.vec3f(ldir[0], ldir[1], ldir[2]),
