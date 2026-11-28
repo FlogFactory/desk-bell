@@ -3,7 +3,16 @@ import { BellAudio } from './audio';
 import { DIGITS, FlipCounter } from './counter';
 import { Net } from './net';
 import { makeBrassBump } from './bump';
-import { COUNTER_WIDTH, CTR, GLYPH_CELL_W, GLYPH_COLS, GLYPH_ROWS, SLOT_COUNT, createRenderer } from './scene';
+import {
+  COUNTER_WIDTH,
+  CTR,
+  GLYPH_CELL_W,
+  GLYPH_COLS,
+  GLYPH_ROWS,
+  ROWP,
+  SLOT_COUNT,
+  createRenderer,
+} from './scene';
 
 const canvas = document.getElementById('stage') as HTMLCanvasElement;
 const countLabel = document.getElementById('count')!;
@@ -51,7 +60,10 @@ async function boot() {
     return;
   }
 
-  const root = await tgpu.init();
+  // dev builds ask for GPU timestamps (per-pass profiling via window.__bell.prof)
+  const root = await tgpu.init(
+    import.meta.env.DEV ? { device: { optionalFeatures: ['timestamp-query'] } } : undefined,
+  );
   const context = root.configureContext({ canvas, alphaMode: 'opaque' });
   const format = navigator.gpu.getPreferredCanvasFormat();
   // phones: fewer pixels, a smaller texture and a lighter bake, so it stays smooth
@@ -161,17 +173,31 @@ async function boot() {
   const PITCH = Math.atan2(0.3, 1);
   const DIR = [0, Math.sin(PITCH), Math.cos(PITCH)];
   const HX = COUNTER_WIDTH / 2 + 0.15;
-  const PTS = [
-    [-HX, CTR.y + CTR.cardH / 2, CTR.z],
-    [HX, CTR.y + CTR.cardH / 2, CTR.z],
-    [-HX, CTR.y - CTR.cardH / 2, CTR.z],
-    [HX, CTR.y - CTR.cardH / 2, CTR.z],
+  const stacked = (aspect: number) => aspect < 0.85; // portrait: three rows of three digits
+  const bellPts = [
     [-1.3, 0, 1.3],
     [1.3, 0, 1.3],
     [-1.3, 0, -1.3],
     [1.3, 0, -1.3],
     [0, 1.6, 0],
   ];
+  const ptsFor = (stack: boolean) => {
+    if (!stack) {
+      return [
+        [-HX, CTR.y + CTR.cardH / 2, CTR.z],
+        [HX, CTR.y + CTR.cardH / 2, CTR.z],
+        [-HX, CTR.y - CTR.cardH / 2, CTR.z],
+        [HX, CTR.y - CTR.cardH / 2, CTR.z],
+        ...bellPts,
+      ];
+    }
+    const top = CTR.cardH + ROWP; // the bell sets the zoom; the top row only shows if there is room
+    // frame the digits themselves; the row-end commas may kiss the edge so the bell can fill the width
+    const hw = 1.5 * CTR.pitch;
+    // the bell's own silhouette (not its near corners) sets the width, so it nearly fills the screen
+    const bellEdge = [[-1.32, 0, 0], [1.32, 0, 0], [0, 1.6, 0], [0, 0, 0.85]];
+    return [[-hw, 0, CTR.z], [hw, 0, CTR.z], [-hw, top, CTR.z], [hw, top, CTR.z], ...bellEdge];
+  };
   const fitCache = new Map<number, { pos: number[]; aim: number[]; tanHalf: number }>();
 
   function basis(pos: number[], aim: number[]) {
@@ -194,21 +220,28 @@ async function boot() {
     const hit = fitCache.get(key);
     if (hit) return hit;
     // tall windows: a wider lens and a closer camera, so the bell isn't dwarfed by the counter
-    const tanHalf = Math.min(1.0, Math.max(0.34, 0.34 * Math.pow(1.78 / aspect, 0.9)));
-    let oy = 1.8;
-    let D = 5;
+    const stack = stacked(aspect);
+    const PTS = ptsFor(stack);
+    const tanHalf = stack
+      ? Math.min(0.9, Math.max(0.34, 0.34 * Math.pow(1.78 / aspect, 0.75)))
+      : Math.min(1.0, Math.max(0.34, 0.34 * Math.pow(1.78 / aspect, 0.9)));
+    let oy = stack ? 3 : 1.8;
+    let D = stack ? 2.5 : 5;
     const aimZ = -1.5;
-    for (let i = 0; i < 600; i++) {
-      const aim = [0, oy, aimZ];
-      const pos = [0, oy + DIR[1] * D, aimZ + DIR[2] * D];
+    // project every landmark for the current rig; returns the extents in tan-units
+    const measure = (oyNow: number, Dnow: number) => {
+      const aim = [0, oyNow, aimZ];
+      const pos = [0, oyNow + DIR[1] * Dnow, aimZ + DIR[2] * Dnow];
       const { f, rgt, up } = basis(pos, aim);
       let maxX = 0;
       let minY = 1e9;
       let maxY = -1e9;
       let zsum = 0;
+      let behind = false;
       for (const P of PTS) {
         const v = [P[0] - pos[0], P[1] - pos[1], P[2] - pos[2]];
         const z = v[0] * f[0] + v[1] * f[1] + v[2] * f[2];
+        if (z < 0.25) behind = true;
         const x = v[0] * rgt[0] + v[1] * rgt[1] + v[2] * rgt[2];
         const y = v[0] * up[0] + v[1] * up[1] + v[2] * up[2];
         maxX = Math.max(maxX, Math.abs(x / z));
@@ -216,12 +249,17 @@ async function boot() {
         maxY = Math.max(maxY, y / z);
         zsum += z;
       }
-      const centre = (minY + maxY) / 2;
-      const fitsX = maxX <= tanHalf * aspect * 0.97;
-      const fitsY = (maxY - minY) / 2 <= tanHalf * 0.9;
-      oy += centre * (zsum / PTS.length) * 0.8;
-      if (fitsX && fitsY && Math.abs(centre) < 0.01) break;
-      if (!(fitsX && fitsY)) D *= 1.012;
+      return { maxX, minY, maxY, zavg: zsum / PTS.length, behind };
+    };
+    // dolly back from close until everything fits; re-centre vertically at each distance
+    for (; D < 90; D *= 1.01) {
+      if (measure(oy, D).behind) continue; // landmarks behind the lens: dolly back first
+      for (let k = 0; k < 14; k++) {
+        const m = measure(oy, D);
+        oy = Math.min(12, Math.max(0, oy + ((m.minY + m.maxY) / 2) * m.zavg * 0.45));
+      }
+      const m = measure(oy, D);
+      if (m.maxX <= tanHalf * aspect * 0.97 && (m.maxY - m.minY) / 2 <= tanHalf * 0.9) break;
     }
     const out = {
       pos: [0, oy + DIR[1] * D, aimZ + DIR[2] * D],
@@ -365,19 +403,25 @@ async function boot() {
   let last = performance.now() / 1000;
   let aimX = 5;
   const GROUP = 3 * CTR.pitch + CTR.commaPitch;
-  const digitX = (i: number) => {
+  let aimY = CTR.y;
+  const digitX = (i: number, stack: boolean) => {
     const g = Math.floor(i / 3);
     const k = i % 3;
+    if (stack) return (k - 1) * CTR.pitch;
     return -COUNTER_WIDTH / 2 + g * GROUP + (k + 0.5) * CTR.pitch;
   };
+  const digitY = (i: number, stack: boolean) =>
+    stack ? CTR.cardH * 0.5 + (2 - Math.floor(i / 3)) * ROWP : CTR.y;
   let hqPending = false;
   let framesRun = 0;
   let slowFrames = 0;
   let fastFrames = 0;
   let timeAcc = 0;
 
+  let paused = false; // dev: freeze the loop while benchmarking
   function frame() {
     requestAnimationFrame(frame);
+    if (paused) return;
     now = performance.now() / 1000;
     const rawDt = now - last;
     const dt = Math.min(rawDt, 1 / 20);
@@ -511,16 +555,27 @@ async function boot() {
     const cam = camera();
     // second lamp: behind and just right of the viewer, following the digits that are flipping
     {
+      const stk = stacked(canvasW / canvasH);
       let sum = 0;
+      let sumY = 0;
       let cnt = 0;
       for (let i = 0; i < DIGITS; i++) {
         const [o, nn] = counter.state(i);
         if (o !== nn) {
-          sum += digitX(i);
+          sum += digitX(i, stk);
+          sumY += digitY(i, stk);
           cnt++;
         }
       }
-      if (cnt) aimX += ((sum / cnt) - aimX) * (1 - Math.exp(-6 * dt));
+      if (cnt) {
+        const k = 1 - Math.exp(-6 * dt);
+        aimX += (sum / cnt - aimX) * k;
+        aimY += (sumY / cnt - aimY) * k;
+      } else if (!counter.busy) {
+        // layout may have changed (rotation): settle onto the ones digit
+        aimX += (digitX(DIGITS - 1, stk) - aimX) * (1 - Math.exp(-3 * dt));
+        aimY += (digitY(DIGITS - 1, stk) - aimY) * (1 - Math.exp(-3 * dt));
+      }
     }
     const fb = fit(canvasW / canvasH);
     const bf = basis(fb.pos, fb.aim);
@@ -529,7 +584,7 @@ async function boot() {
       fb.pos[1] + bf.rgt[1] * 3.4 - bf.f[1] * 3.5 + bf.up[1] * 0.9,
       fb.pos[2] + bf.rgt[2] * 3.4 - bf.f[2] * 3.5 + bf.up[2] * 0.9,
     ];
-    const tgt = [aimX, CTR.y, CTR.z];
+    const tgt = [aimX, aimY, CTR.z];
     let ldir = [tgt[0] - lamp[0], tgt[1] - lamp[1], tgt[2] - lamp[2]];
     const ll = Math.hypot(...ldir);
     ldir = ldir.map((v) => v / ll);
@@ -564,6 +619,7 @@ async function boot() {
       cocScale: sceneH / 1080,
       hover,
       flipping: busy ? 1 : 0,
+      stack: stacked(canvasW / canvasH) ? 1 : 0,
       aaSamples: settling ? (mobile ? 16 : 36) : mobile ? 4 : 8,
       spotIn: 0.27, // ~90% sharp: a hair of feather at the rim
       spotOut: 0.33,
@@ -596,7 +652,31 @@ async function boot() {
         await root.device.queue.onSubmittedWorkDone();
         return (performance.now() - t0) / n;
       },
+      pause(p = true) {
+        paused = p;
+        if (!p) last = performance.now() / 1000;
+      },
+      /** per-pass GPU ms, median over n frames (scene = false times an idle frame) */
+      async prof(n = 15, aa = 8, flipping = 0, scene = true) {
+        r.frame.patch({ aaSamples: aa, flipping });
+        const rows: Record<string, number>[] = [];
+        for (let i = 0; i < n; i++) {
+          const encoder = root.createCommandEncoder();
+          r.render(encoder, scene);
+          encoder.submit();
+          await root.device.queue.onSubmittedWorkDone();
+          const t = await r.timings(scene);
+          if (t) rows.push(t);
+        }
+        const med: Record<string, number> = {};
+        for (const k of Object.keys(rows[0] ?? {})) {
+          const v = rows.map((x) => x[k]).sort((a, b) => a - b);
+          med[k] = +v[v.length >> 1].toFixed(3);
+        }
+        return med;
+      },
       digits: () => [7, 8].map((i) => counter.state(i)),
+      cam: () => { const c = camera(); return { pos: c.pos, f: c.f, tanHalf: c.tanHalf, aspect: c.aspect }; },
       info: () => ({ sceneW, sceneH, canvasW, canvasH, renderScale }),
     };
   }

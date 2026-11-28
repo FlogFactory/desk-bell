@@ -21,6 +21,10 @@ export const COUNTER_WIDTH = 9 * CTR.pitch + 2 * CTR.commaPitch;
 const HALF_W = COUNTER_WIDTH / 2;
 export const SLOT_COUNT = 11;
 
+// portrait layout: three rows (most significant on top), each a group of three digits
+export const ROWP = CTR.cardH + 0.25; // row pitch
+export const ROW_HALF = 1.5 * CTR.pitch + CTR.commaPitch + 0.1; // half width of one row, comma included
+
 export const GLYPH_CELL_W = 512;
 
 
@@ -57,6 +61,7 @@ export const Frame = d.struct({
   hover: d.f32,
   flipping: d.f32,
   aaSamples: d.f32,
+  stack: d.f32, // 1 = portrait: the counter is stacked into three rows of three digits
   spotIn: d.f32, // spotlight cone, as tan(angle) from the lamp straight above the bell
   spotOut: d.f32,
   spot2Pos: d.vec3f, // second lamp: behind-right of the viewer, aimed at the flipping digits
@@ -127,6 +132,21 @@ const slotAt = (x: number) => {
     k = 3;
   }
   return 4 * g + k;
+};
+
+/**
+ * Domain folding for the portrait layout: the counter is authored as one long row, so
+ * the stacked layout simply maps each row of the world back into that row's group.
+ */
+const foldCounter = (p: d.v3f, stack: number) => {
+  'use gpu';
+  let q = d.vec3f(p);
+  if (stack > 0.5) {
+    const r = std.clamp(std.floor((p.y - (CTR.cardH * 0.5 - ROWP * 0.5)) / ROWP), 0, 2);
+    const g = 2 - r;
+    q = d.vec3f(p.x - 0 + (-HALF_W + g * GROUP + 1.5 * CTR.pitch), p.y - r * ROWP + (CTR.y - CTR.cardH * 0.5), p.z);
+  }
+  return q;
 };
 
 /** returns (distance, material). Materials: 4 static top, 5 static bottom, 6 flap */
@@ -312,16 +332,21 @@ export function createRenderer(
   const mapCounter = (p: d.v3f) => {
     'use gpu';
     const u = frame.$;
-    const cp = p - d.vec3f(0, CTR.y, CTR.z);
-    const cb = sdRoundBox(cp, d.vec3f(HALF_W + 0.1, CTR.cardH * 0.5 + 0.05, 0.4), 0.001);
+    const stk = u.stack > 0.5;
+    const cyc = std.select(CTR.y, CTR.cardH * 0.5 + ROWP, stk);
+    const chy = std.select(CTR.cardH * 0.5 + 0.05, ROWP + CTR.cardH * 0.5 + 0.05, stk);
+    const chx = std.select(HALF_W + 0.1, ROW_HALF + 0.2, stk);
+    const cp = p - d.vec3f(0, cyc, CTR.z);
+    const cb = sdRoundBox(cp, d.vec3f(chx, chy, 0.4), 0.001);
     let res = d.vec2f(cb, 4);
     if (cb < 0.25) {
-      const s = slotAt(p.x);
+      const pf = foldCounter(p, u.stack);
+      const s = slotAt(pf.x);
       const sd = std.clamp(s, 0, 10);
-      res = slotMap(p, sd, u.slots[d.u32(sd)]);
-      const dir = std.select(d.f32(-1), d.f32(1), p.x > slotCenterX(sd));
+      res = slotMap(pf, sd, u.slots[d.u32(sd)]);
+      const dir = std.select(d.f32(-1), d.f32(1), pf.x > slotCenterX(sd));
       const sn = std.clamp(sd + dir, 0, 10);
-      const there = slotMap(p, sn, u.slots[d.u32(sn)]);
+      const there = slotMap(pf, sn, u.slots[d.u32(sn)]);
       if (there.x < res.x) {
         res = d.vec2f(there);
       }
@@ -669,11 +694,12 @@ export function createRenderer(
     const fp = (t * 2 * u.tanHalf) / u.res.y; // world size of one pixel here
     let n = d.vec3f(0, 0, 1);
     const v = -rd;
-    const s = slotAt(p.x);
+    const pf = foldCounter(p, u.stack);
+    const s = slotAt(pf.x);
     const slot = u.slots[d.u32(s)];
     const kk = s - 4 * std.floor(s / 4);
     const w = std.select(CTR.cardW, CTR.cardWComma, kk > 2.5);
-    const l = p - d.vec3f(slotCenterX(s), CTR.y, CTR.z);
+    const l = pf - d.vec3f(slotCenterX(s), CTR.y, CTR.z);
     const zHi = CTR.flap - 0.004;
     const zc = (zHi - CTR.depth) * 0.5;
     const zh = (zHi + CTR.depth) * 0.5;
@@ -803,7 +829,9 @@ export function createRenderer(
       res = 0.66 * ao * contact + 0.38 * sh;
     }
     // the counter board stands on the floor: contact darkening + a soft cast shadow behind it
-    const dxo = std.max(std.abs(p.x) - HALF_W, 0);
+    const stk = frame.$.stack > 0.5;
+    const halfW = std.select(HALF_W, ROW_HALF, stk);
+    const dxo = std.max(std.abs(p.x) - halfW, 0);
     const dzo = std.max(std.abs(p.z - (CTR.z - 0.09)) - 0.12, 0);
     const edge = std.length(d.vec2f(dxo, dzo));
     res = res * (1 - 0.4 * std.exp(-edge * 5.0));
@@ -811,9 +839,9 @@ export function createRenderer(
     const h = KEY_DIR.y * tl;
     const x = p.x + KEY_DIR.x * tl;
     const pen = 0.15 + 0.25 * std.max(h, 0);
-    const top = CTR.cardH;
+    const top = std.select(CTR.cardH, 3 * CTR.cardH + 2 * (ROWP - CTR.cardH), stk);
     const sH = std.smoothstep(-0.3, 0.3, h) * (1 - std.smoothstep(top - pen, top + pen, h));
-    const sX = 1 - std.smoothstep(HALF_W - pen, HALF_W + pen, std.abs(x));
+    const sX = 1 - std.smoothstep(halfW - pen, halfW + pen, std.abs(x));
     res = res * (1 - 0.26 * sH * sX);
     const litMain = (1 - AMB_BG) * std.min(spotLight(p), 1);
     const litBulb = spot2Cone(p) * 0.3;
@@ -1009,8 +1037,12 @@ export function createRenderer(
 
     // --- counter: slab test, then sphere-trace between the faces
     const inv = d.vec3f(1) / (rd + d.vec3f(1e-6));
-    const cmin = d.vec3f(-HALF_W - 0.1, CTR.y - CTR.cardH * 0.5 - 0.05, CTR.z - 0.4);
-    const cmax = d.vec3f(HALF_W + 0.1, CTR.y + CTR.cardH * 0.5 + 0.05, CTR.z + 0.4);
+    const stk = u.stack > 0.5;
+    const cyc = std.select(CTR.y, CTR.cardH * 0.5 + ROWP, stk);
+    const chy = std.select(CTR.cardH * 0.5 + 0.05, ROWP + CTR.cardH * 0.5 + 0.05, stk);
+    const chx = std.select(HALF_W + 0.1, ROW_HALF + 0.2, stk);
+    const cmin = d.vec3f(-chx, cyc - chy, CTR.z - 0.4);
+    const cmax = d.vec3f(chx, cyc + chy, CTR.z + 0.4);
     const t1 = (cmin - ro) * inv;
     const t2 = (cmax - ro) * inv;
     const tn = std.min(t1, t2);
@@ -1353,9 +1385,38 @@ export function createRenderer(
     resolvedRender = resolvedTexture.createView('render');
   }
 
+  // dev-only GPU timing: one shared timestamp query set, a begin/end pair per pass
+  const PASS_NAMES = ['scene', 'resolve', 'beam', 'blit', 'mote', 'post'] as const;
+  const querySet =
+    import.meta.env.DEV && root.enabledFeatures.has('timestamp-query')
+      ? root.createQuerySet('timestamp', 2 * PASS_NAMES.length)
+      : null;
+  const timed = <P extends { withTimestampWrites: (o: { querySet: NonNullable<typeof querySet>; beginningOfPassWriteIndex: number; endOfPassWriteIndex: number }) => P }>(p: P, i: number): P =>
+    querySet ? p.withTimestampWrites({ querySet, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 }) : p;
+
   return {
     frame,
     resize,
+    /** dev: per-pass GPU ms of the last submitted frame(s) */
+    async timings(scene = true) {
+      if (!querySet || !querySet.available) return null;
+      querySet.resolve();
+      const ts = (await querySet.read()) as bigint[];
+      const first = scene ? 0 : 3; // idle frames start at the blit
+      // Apple GPUs report begin-of-pass stamps loosely, so attribute each pass as the gap
+      // between consecutive end stamps (passes run in order); `total` = first begin -> last end
+      const out: Record<string, number> = {};
+      const t0 = ts[2 * first];
+      let prev = t0;
+      PASS_NAMES.forEach((n, i) => {
+        if (i < first) return;
+        const e = ts[2 * i + 1];
+        out[n] = e > prev ? Number(e - prev) / 1e6 : 0;
+        if (e > prev) prev = e;
+      });
+      out.total = Number(prev - t0) / 1e6;
+      return out;
+    },
     async compile() {
       await Promise.all([
         clearPipeline.initAsync?.(),
@@ -1373,17 +1434,17 @@ export function createRenderer(
     bakeCaustics,
     render(encoder: ReturnType<typeof root.createCommandEncoder>, scene = true) {
       if (scene) {
-        scenePipeline.with(encoder).withColorAttachment({ view: sceneRender }).draw(3);
-        resolvePipeline.with(encoder).with(sceneGroup).withColorAttachment({ view: resolvedRender }).draw(3);
-        beamPipeline.with(encoder).with(sceneGroup).withColorAttachment({ view: beamRender }).draw(3);
+        timed(scenePipeline, 0).with(encoder).withColorAttachment({ view: sceneRender }).draw(3);
+        timed(resolvePipeline, 1).with(encoder).with(sceneGroup).withColorAttachment({ view: resolvedRender }).draw(3);
+        timed(beamPipeline, 2).with(encoder).with(sceneGroup).withColorAttachment({ view: beamRender }).draw(3);
       }
-      blitPipeline.with(encoder).with(blitGroup).withColorAttachment({ view: moteRender }).draw(3);
-      motePipeline
+      timed(blitPipeline, 3).with(encoder).with(blitGroup).withColorAttachment({ view: moteRender }).draw(3);
+      timed(motePipeline, 4)
         .with(encoder)
         .with(sceneGroup)
         .withColorAttachment({ view: moteRender, loadOp: 'load' })
         .draw(6, MOTES);
-      postPipeline.with(encoder).with(moteGroup).withColorAttachment({ view: context }).draw(3);
+      timed(postPipeline, 5).with(encoder).with(moteGroup).withColorAttachment({ view: context }).draw(3);
     },
   };
 }
