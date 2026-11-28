@@ -431,7 +431,7 @@ export function createRenderer(
     const u = frame.$;
     const tanT = std.length(p.xz) / std.max(LAMP_H - p.y, 0.5);
     const i = 1 - std.smoothstep(u.spotIn, u.spotOut, tanT);
-    return std.min(i * std.sqrt(i) * 1.12, 1);
+    return i * std.sqrt(i);
   };
 
   /** cone falloff of the second lamp at p (no cosine term) */
@@ -719,10 +719,10 @@ export function createRenderer(
       ((vnoise(uv * 700) - 0.5) * 0.03 + (vnoise(d.vec2f(uv.x * 1100, uv.y * 60)) - 0.5) * 0.025) * grainFade;
     const mottle = (vnoise(uv * 5 + d.vec2f(s * 13.1, s * 7.3)) - 0.5) * 0.03;
 
-    const paper = d.vec3f(0.915, 0.92, 0.93) * (1 + grain + mottle);
-    const ink = d.vec3f(0.42, 0.43, 0.455) * (1 + grain * 1.6 + mottle);
+    const paper = d.vec3f(0.026, 0.026, 0.03) * (1 + grain + mottle); // black acrylic
+    const ink = d.vec3f(0.92, 0.92, 0.94) * (1 + grain * 1.6 + mottle); // white print
     let albedo = std.mix(paper, ink, inkAmt);
-    albedo = std.mix(d.vec3f(0.74, 0.76, 0.8), albedo, faceAmt);
+    albedo = std.mix(d.vec3f(0.07, 0.07, 0.08), albedo, faceAmt);
 
     // the hinge seam, antialiased against the pixel footprint
     const aa = std.max(fp, 0.0005);
