@@ -830,9 +830,11 @@ export function createRenderer(
     const dr = std.length(p.xz);
     let res = d.f32(1.04);
     if (dr < 3.8) {
-      const n = d.vec3f(0, 1, 0);
-      const sh = shadowBell(p + n * 0.01, KEY_DIR, 4.5);
-      const ao = aoBell(p, n);
+      // The dome's soft shadow and the contact darkening hugging its base, in closed form:
+      // the lamp is nearly overhead, so the shadow is a soft blob nudged away from the light.
+      const sdist = std.length(p.xz - d.vec2f(0.12, -0.1));
+      const sh = std.smoothstep(1.0, 1.95, sdist);
+      const ao = 1 - 0.75 * std.exp(-std.max(dr - BASE_R, 0) * 4.5);
       const contact = 1 - 0.38 * std.exp(-std.max(dr - BASE_R, 0) * 4.0);
       res = 0.66 * ao * contact + 0.38 * sh;
     }
@@ -1130,10 +1132,8 @@ export function createRenderer(
       const n2 = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv - d.vec2f(texel.x, 0), 0);
       const n3 = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv + d.vec2f(0, texel.y), 0);
       const n4 = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv - d.vec2f(0, texel.y), 0);
-      const dd = std.max(
-        std.max(std.abs(n1.w - c.w), std.abs(n2.w - c.w)),
-        std.max(std.abs(n3.w - c.w), std.abs(n4.w - c.w)),
-      );
+      // second differences: a sloping plane (the floor) has none, a silhouette has a lot
+      const dd = std.max(std.abs(n1.w + n2.w - 2 * c.w), std.abs(n3.w + n4.w - 2 * c.w));
       const lc = luma(c.xyz);
       const dl = std.max(
         std.max(std.abs(luma(n1.xyz) - lc), std.abs(luma(n2.xyz) - lc)),
@@ -1143,11 +1143,14 @@ export function createRenderer(
       let acc = c.xyz * 1.0;
       let dacc = c.w * 1.0;
       let cnt = d.f32(1);
-      if (dd > 0.004 * c.w + 0.002 || (dl > 0.04 && c.w < 10)) {
+      // how strong is this edge? weak ones get half the samples
+      const strength = std.max(dd / (0.004 * c.w + 0.002), std.select(d.f32(0), dl / 0.09, c.w < 10));
+      const nSamples = std.select(u.aaSamples * 0.5, u.aaSamples, strength > 3);
+      if (strength > 1) {
         const px = uv * u.res;
         const shift = hash21(px);
         for (let i = 0; i < 40; i++) {
-          if (d.f32(i) >= u.aaSamples) {
+          if (d.f32(i) >= nSamples) {
             break;
           }
           const fi = d.f32(i) + 1;

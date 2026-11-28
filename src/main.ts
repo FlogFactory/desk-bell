@@ -697,7 +697,7 @@ async function boot() {
       cocFar,
       cocNear,
       bgAmb: 0.0002 + (0.0063 - 0.0002) * ease, // ~2% grey at rest, ~10% while the bell rings
-      aaSamples: settling ? (mobile ? 16 : 36) : mobile ? 4 : 8,
+      aaSamples: settling ? (mobile ? 12 : 24) : mobile ? 3 : 5,
       spotIn: 0.27, // ~90% sharp: a hair of feather at the rim
       spotOut: 0.33,
       spot2Pos: d.vec3f(lamp[0], lamp[1], lamp[2]),
