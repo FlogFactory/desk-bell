@@ -673,6 +673,11 @@ async function boot() {
     const cocFar = (BLUR * counterDist) / span;
     const cocNear = (BLUR * bellDist) / span;
 
+    // The bell's spotlight opens during the fly-in: 20% smaller and 20% dimmer at the start,
+    // reaching full size and brightness just as the camera arrives.
+    const ik = Math.min(1, introT / INTRO);
+    const spotS = 0.8 + 0.2 * (ik * ik * (3 - 2 * ik));
+
     const slots = Array.from({ length: SLOT_COUNT }, (_, s) => {
       const g = Math.floor(s / 4);
       const kk = s - g * 4;
@@ -706,8 +711,9 @@ async function boot() {
       cocNear,
       bgAmb: 0.0002 + (0.0063 - 0.0002) * ease, // ~2% grey at rest, ~10% while the bell rings
       aaSamples: settling ? (mobile ? 12 : 24) : mobile ? 3 : 5,
-      spotIn: 0.27, // ~90% sharp: a hair of feather at the rim
-      spotOut: 0.33,
+      spotIn: 0.27 * spotS, // ~90% sharp: a hair of feather at the rim
+      spotOut: 0.33 * spotS,
+      spotK: spotS,
       spot2Pos: d.vec3f(lamp[0], lamp[1], lamp[2]),
       spot2Int: beamT * beamT * (3 - 2 * beamT),
       spot2Dir: d.vec3f(ldir[0], ldir[1], ldir[2]),

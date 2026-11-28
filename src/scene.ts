@@ -69,6 +69,7 @@ export const Frame = d.struct({
   cshift: d.f32, // phones: the counter slides left so its last digits stay in frame
   spotIn: d.f32, // spotlight cone, as tan(angle) from the lamp straight above the bell
   spotOut: d.f32,
+  spotK: d.f32, // main spot brightness: 0.8 at the start of the fly-in, 1 once the camera arrives
   spot2Pos: d.vec3f, // second lamp: behind-right of the viewer, aimed at the flipping digits
   spot2Int: d.f32,
   spot2Dir: d.vec3f,
@@ -463,7 +464,7 @@ export function createRenderer(
     const u = frame.$;
     const tanT = std.length(p.xz) / std.max(LAMP_H - p.y, 0.5);
     const i = 1 - std.smoothstep(u.spotIn, u.spotOut, tanT);
-    return i * std.sqrt(i);
+    return i * std.sqrt(i) * u.spotK;
   };
 
   /** cone falloff of the second lamp at p (no cosine term) */
@@ -501,7 +502,7 @@ export function createRenderer(
             const tanT = std.length(q.xz) / (LAMP_H - q.y);
             const cone = 1 - std.smoothstep(u.spotIn, u.spotOut, tanT);
             const dens = 0.55 + 0.45 / (1 + q.y * q.y * 0.35); // dust hangs lower
-            acc += cone * dens;
+            acc += cone * dens * u.spotK;
           }
         }
         acc = acc * dt * 0.02;
