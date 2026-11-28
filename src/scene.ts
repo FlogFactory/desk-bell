@@ -424,13 +424,14 @@ export function createRenderer(
   const AMB_BG = 0.018; // unlit floor / backdrop
   const AMB_COUNTER = 0.034; // the counter is a hair above the backdrop, so it can just be felt
   const LAMP_H = 9;
+  const BULB = d.vec3f(1.0, 0.85, 0.6); // warm tungsten-sunlight, about 2800 K
 
   const spotLight = (p: d.v3f) => {
     'use gpu';
     const u = frame.$;
     const tanT = std.length(p.xz) / std.max(LAMP_H - p.y, 0.5);
     const i = 1 - std.smoothstep(u.spotIn, u.spotOut, tanT);
-    return i * std.sqrt(i);
+    return std.min(i * std.sqrt(i) * 1.12, 1);
   };
 
   /** cone falloff of the second lamp at p (no cosine term) */
@@ -743,23 +744,39 @@ export function createRenderer(
     const light = ((0.5 + 0.14 * n.y) * ao + 0.34 * wrap * sh + 0.34 * fill * ao) * vgrad;
     let col = albedo * light;
 
-    // acrylic gloss: a clear, hard coat over the print. Sharp mirror reflection of the
-    // studio, strong Fresnel at glancing angles, and a tight glint from the second lamp.
+    // acrylic gloss: a clear, hard coat over the print. Mirror reflection of the studio and
+    // of the lit floor in front of the counter, strong Fresnel at glancing angles, and a
+    // broad glossy highlight plus a tight glint from the second lamp.
     const r = std.reflect(rd, nCoat);
     const nv = std.clamp(std.dot(nCoat, v), 0, 1);
-    const fres = 0.045 + 0.955 * std.pow(1 - nv, 5);
-    col += d.vec3f(studio(r, 0.03)) * fres * 1.6 * ao * faceAmt;
+    const fres = 0.08 + 0.92 * std.pow(1 - nv, 5);
+    col += d.vec3f(studio(r, 0.03)) * fres * 2.2 * ao * faceAmt;
     // acrylic edges catch and carry light like a thick clear slab
     col += d.vec3f(0.07, 0.075, 0.085) * (1 - faceAmt) * (0.4 + 0.6 * std.pow(1 - nv, 2));
 
     const l2 = u.spot2Pos - p;
     const l2n = l2 / std.length(l2);
     const diff2 = std.max(std.dot(n, l2n), 0) * spot2Cone(p);
-    const lit = AMB_COUNTER + (1 - AMB_COUNTER) * std.min(spotLight(p) + diff2 * 1.15, 1);
+    const litMain = AMB_COUNTER + (1 - AMB_COUNTER) * std.min(spotLight(p), 1);
+    const litBulb = diff2 * 1.2;
+
+    // the polished face mirrors the pool of light on the floor in front of it
+    let mirror = d.vec3f(AMB_BG);
+    if (r.y < -0.02) {
+      const hp = p + r * (-p.y / r.y);
+      mirror = d.vec3f((AMB_BG + (1 - AMB_BG) * std.min(spotLight(hp), 1)) * 0.82) + BULB * spot2Cone(hp) * 0.25;
+    }
+
     const hv = std.normalize(l2n + v);
-    const glint = std.pow(std.max(std.dot(nCoat, hv), 0), 380) * spot2Cone(p) * faceAmt;
-    const sheen = std.pow(std.max(std.dot(nCoat, hv), 0), 40) * spot2Cone(p) * faceAmt * 0.12;
-    return col * lit + d.vec3f(1, 0.97, 0.9) * (glint * 9 + sheen);
+    const ndh = std.max(std.dot(nCoat, hv), 0);
+    const lamp2 = spot2Cone(p) * faceAmt;
+    const glint = std.pow(ndh, 160) * lamp2;
+    const sheen = std.pow(ndh, 18) * lamp2 * 0.3;
+    return (
+      col * (d.vec3f(litMain) + BULB * litBulb) +
+      mirror * fres * 1.6 * faceAmt * ao +
+      BULB * (glint * 14 + sheen)
+    );
   };
 
   const floorShade = (p: d.v3f) => {
@@ -786,12 +803,13 @@ export function createRenderer(
     const sH = std.smoothstep(-0.3, 0.3, h) * (1 - std.smoothstep(top - pen, top + pen, h));
     const sX = 1 - std.smoothstep(HALF_W - pen, HALF_W + pen, std.abs(x));
     res = res * (1 - 0.26 * sH * sX);
-    const lit = AMB_BG + (1 - AMB_BG) * std.min(spotLight(p) + spot2Cone(p) * 0.28, 1);
+    const litMain = AMB_BG + (1 - AMB_BG) * std.min(spotLight(p), 1);
+    const litBulb = spot2Cone(p) * 0.3;
     // warm light thrown off the polished brass
     const cuv = p.xz / (2 * CAU_R) + 0.5;
     const cs = std.textureSampleLevel(causticSampled.$, causticSampler.$, cuv, 0).x;
     const inGrid = std.step(0, cuv.x) * std.step(cuv.x, 1) * std.step(0, cuv.y) * std.step(cuv.y, 1);
-    return d.vec3f(res * lit * 0.82) + d.vec3f(1.0, 0.78, 0.46) * cs * inGrid;
+    return d.vec3f(res * 0.82) * (d.vec3f(litMain) + BULB * litBulb) + d.vec3f(1.0, 0.78, 0.46) * cs * inGrid;
   };
 
   // --------------------------------------------------------------------------
@@ -1009,7 +1027,7 @@ export function createRenderer(
     if (u.spot2Int > 0.002) {
       const px = uv * u.res;
       const seed = std.fract(52.9829189 * std.fract(0.06711056 * px.x + 0.00583715 * px.y));
-      col += d.vec3f(1, 0.95, 0.85) * beamScatter(ro, rd, std.min(depth, 48), seed);
+      col += BULB * beamScatter(ro, rd, std.min(depth, 48), seed);
     }
     return d.vec4f(col, depth);
   };
@@ -1233,7 +1251,7 @@ export function createRenderer(
       const twinkle = 0.55 + 0.45 * std.sin(t * (0.7 + 1.6 * h3) + id * 5.0);
       const bright = (main * 0.55 + beam * 1.3) * twinkle * dim;
       const warmAmt = beam / std.max(main * 0.55 + beam, 0.0001);
-      const tint = std.mix(d.vec3f(1, 0.97, 0.92), d.vec3f(1, 0.95, 0.85), warmAmt);
+      const tint = std.mix(d.vec3f(1, 0.97, 0.92), BULB, warmAmt);
       const visible = std.select(d.f32(0), d.f32(1), z > 0.6);
       return {
         $position: d.vec4f(ndc + corner * d.vec2f(rx, ry), 0.5, 1),

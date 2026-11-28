@@ -106,6 +106,8 @@ async function boot() {
   // focus
   let focusT = 0;
   let focusHold = 0;
+  let beamT = 0; // the digit lamp: comes up fast, goes out quickly
+  let beamHold = 0;
 
   // pointer parallax
   let px = 0;
@@ -433,6 +435,10 @@ async function boot() {
     const focusTarget = busy || focusHold > 0 ? 1 : 0;
     const rate = focusTarget > focusT ? 12 : 0.75;
     focusT += (focusTarget - focusT) * (1 - Math.exp(-rate * dt));
+    beamHold = busy ? 0.4 : Math.max(0, beamHold - dt);
+    const beamTarget = busy || beamHold > 0 ? 1 : 0;
+    beamT += (beamTarget - beamT) * (1 - Math.exp(-(beamTarget > beamT ? 14 : 4.5) * dt));
+    if (beamTarget === 0 && beamT < 0.003) beamT = 0;
 
     // --- camera parallax / hover ---
     const sp = 1 - Math.exp(-4 * dt);
@@ -448,6 +454,7 @@ async function boot() {
       vibT < 4 ||
       busy ||
       focusHold > 0 ||
+      beamT > 0 ||
       Math.abs(focusT) > 0.002 ||
       Math.abs(spx - px) > 0.0005 ||
       Math.abs(spy - py) > 0.0005 ||
@@ -548,10 +555,10 @@ async function boot() {
       hover,
       flipping: busy ? 1 : 0,
       aaSamples: settling ? 36 : 8,
-      spotIn: 0.04,
-      spotOut: 0.5,
+      spotIn: -0.19, // twice the penumbra of before: a softer-edged pool
+      spotOut: 0.73,
       spot2Pos: d.vec3f(lamp[0], lamp[1], lamp[2]),
-      spot2Int: ease,
+      spot2Int: beamT * beamT * (3 - 2 * beamT),
       spot2Dir: d.vec3f(ldir[0], ldir[1], ldir[2]),
       spot2Tan: 0.15,
       slots,
