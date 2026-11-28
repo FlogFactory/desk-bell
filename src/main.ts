@@ -123,6 +123,10 @@ async function boot() {
   let focusHold = 0;
   let beamT = 0; // the digit lamp: comes up fast, goes out quickly
   let beamHold = 0;
+  let glowT = 0; // the digits' backlight: up with the ding, gone quickly
+  let glowHold = 0;
+  let introT = 0; // seconds into the opening fly-in
+  const INTRO = 3.2;
 
   // pointer parallax
   let px = 0;
@@ -311,8 +315,14 @@ async function boot() {
       z = z2;
       return [pivot[0] + x, pivot[1] + y, pivot[2] + z];
     };
-    const pos = orbit(base.pos);
-    const aim = orbit(base.aim);
+    // opening shot: start far back at desk level and glide in to the framed view
+    const k = Math.min(1, introT / INTRO);
+    const e = k * k * k * (k * (k * 6 - 15) + 10); // smootherstep
+    const startPos = [0, 0.85, base.pos[2] + 15];
+    const startAim = [0, 0.95, 0];
+    const mix = (a: number[], b: number[]) => a.map((v, i) => v + (b[i] - v) * e);
+    const pos = orbit(mix(startPos, base.pos));
+    const aim = orbit(mix(startAim, base.aim));
     const { f, rgt, up } = basis(pos, aim);
     return { pos, f, rgt, up, tanHalf: base.tanHalf, aspect };
   }
@@ -458,6 +468,7 @@ async function boot() {
     if (fade < 1 && (haveCount || now - fadeStart > 1.6)) {
       fade = Math.min(1, fade + Math.min(rawDt, 0.25) / 1.1);
       dirty = true;
+      dirty = true;
     }
 
     // --- button spring ---
@@ -508,6 +519,14 @@ async function boot() {
     const focusTarget = busy || focusHold > 0 ? 1 : 0;
     const rate = focusTarget > focusT ? 12 : 0.75;
     focusT += (focusTarget - focusT) * (1 - Math.exp(-rate * dt));
+    if (fade > 0 && introT < INTRO) {
+      introT = Math.min(INTRO, introT + Math.min(rawDt, 0.1));
+      dirty = true;
+    }
+    glowHold = busy ? 0.25 : Math.max(0, glowHold - dt);
+    const glowTarget = busy || glowHold > 0 ? 1 : 0;
+    glowT += (glowTarget - glowT) * (1 - Math.exp(-(glowTarget > glowT ? 16 : 6) * dt));
+    if (glowTarget === 0 && glowT < 0.003) glowT = 0;
     beamHold = busy ? 0.4 : Math.max(0, beamHold - dt);
     const beamTarget = busy || beamHold > 0 ? 1 : 0;
     beamT += (beamTarget - beamT) * (1 - Math.exp(-(beamTarget > beamT ? 14 : 4.5) * dt));
@@ -528,6 +547,8 @@ async function boot() {
       busy ||
       focusHold > 0 ||
       beamT > 0 ||
+      glowT > 0 ||
+      introT < INTRO ||
       Math.abs(focusT) > 0.002 ||
       Math.abs(spx - px) > 0.0005 ||
       Math.abs(spy - py) > 0.0005 ||
@@ -641,7 +662,8 @@ async function boot() {
       flipping: busy ? 1 : 0,
       stack: stacked(canvasW / canvasH) ? 1 : 0,
       cshift: fb.shift,
-      glow: ease,
+      glow: glowT * glowT * (3 - 2 * glowT),
+      bgAmb: 0.0002 + (0.0063 - 0.0002) * ease, // ~2% grey at rest, ~10% while the bell rings
       aaSamples: settling ? (mobile ? 16 : 36) : mobile ? 4 : 8,
       spotIn: 0.27, // ~90% sharp: a hair of feather at the rim
       spotOut: 0.33,
@@ -697,6 +719,7 @@ async function boot() {
         }
         return med;
       },
+      replayIntro: () => { introT = 0; dirty = true; },
       digits: () => [7, 8].map((i) => counter.state(i)),
       cam: () => { const c = camera(); return { pos: c.pos, f: c.f, tanHalf: c.tanHalf, aspect: c.aspect }; },
       info: () => ({ sceneW, sceneH, canvasW, canvasH, renderScale }),

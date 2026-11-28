@@ -62,6 +62,7 @@ export const Frame = d.struct({
   flipping: d.f32,
   aaSamples: d.f32,
   stack: d.f32, // (unused: the stacked layout is switched off)
+  bgAmb: d.f32, // backdrop level; lifts toward ~10% grey while the bell rings
   glow: d.f32, // 0..1: the digits' backlight, up while the bell is ringing
   cshift: d.f32, // phones: the counter slides left so its last digits stay in frame
   spotIn: d.f32, // spotlight cone, as tan(angle) from the lamp straight above the bell
@@ -451,7 +452,6 @@ export function createRenderer(
   const KEY_DIR = std.normalize(d.vec3f(-0.2, 1.0, 0.16));
 
   // The studio is dark. One soft spotlight hangs above the bell; ringing widens it.
-  const AMB_BG = 0.0002; // the backdrop is a whisper above black (~2% grey on screen) // unlit floor / backdrop
   const AMB_COUNTER = 0.0018; // at rest the digits are all but imperceptible // the counter is a hair above the backdrop, so it can just be felt
   const LAMP_H = 9;
   const BULB = d.vec3f(1.0, 0.85, 0.6); // warm tungsten-sunlight, about 2800 K
@@ -687,7 +687,8 @@ export function createRenderer(
     let col = env * fres * tint * occl;
     // warm bounce from the brass itself keeps shadowed flutes from going black
     col += d.vec3f(0.16, 0.09, 0.03) * (0.5 + 0.5 * n.y) * ao * tint;
-    return col * (d.vec3f(AMB_BG) + BULB * ((1 - AMB_BG) * spotLight(p)));
+    const ab = u.bgAmb;
+    return col * (d.vec3f(ab) + BULB * ((1 - ab) * spotLight(p)));
   };
 
   const shadeCounter = (p: d.v3f, rd: d.v3f, mat: number, t: number) => {
@@ -848,13 +849,14 @@ export function createRenderer(
     const sH = std.smoothstep(-0.3, 0.3, h) * (1 - std.smoothstep(top - pen, top + pen, h));
     const sX = 1 - std.smoothstep(halfW - pen, halfW + pen, std.abs(x));
     res = res * (1 - 0.26 * sH * sX);
-    const litMain = (1 - AMB_BG) * std.min(spotLight(p), 1);
+    const ab = frame.$.bgAmb;
+    const litMain = (1 - ab) * std.min(spotLight(p), 1);
     const litBulb = spot2Cone(p) * 0.3;
     // the warm light the polished brass throws onto the floor (a static, baked texture)
     const cuv = p.xz / (2 * CAU_R) + 0.5;
     const cs = std.textureSampleLevel(causticSampled.$, causticSampler.$, cuv, 0).x;
     const inGrid = std.step(0, cuv.x) * std.step(cuv.x, 1) * std.step(0, cuv.y) * std.step(cuv.y, 1);
-    return d.vec3f(res * 0.82) * (d.vec3f(AMB_BG) + BULB * (litMain + litBulb)) + BULB * cs * inGrid;
+    return d.vec3f(res * 0.82) * (d.vec3f(ab) + BULB * (litMain + litBulb)) + BULB * cs * inGrid;
   };
 
   // --------------------------------------------------------------------------
@@ -1071,7 +1073,7 @@ export function createRenderer(
       }
     }
 
-    let col = d.vec3f(1.04 * AMB_BG);
+    let col = d.vec3f(1.04 * u.bgAmb);
     let depth = d.f32(tFloor);
     if (tHit < tFloor) {
       const p = ro + rd * tHit;
@@ -1278,6 +1280,29 @@ export function createRenderer(
       const px = uv * u.res;
       const seed = std.fract(52.9829189 * std.fract(0.06711056 * px.x + 0.00583715 * px.y));
       let light = BULB * beamMain(ro, rd, depth, seed);
+      // bloom of the digits' backlight: the glyphs blurred at a few radii on the counter's
+      // plane, so the glow spills past the tiles into the surrounding dark
+      if (u.glow > 0.003 && rd.z < -0.001) {
+        const tp = (CTR.z + 0.02 - ro.z) / rd.z;
+        if (tp > 0 && tp < depth + 0.3) {
+          const hp = foldCounter(ro + rd * tp, u.stack, u.cshift);
+          let acc = d.f32(0);
+          for (let k = 0; k < 9; k++) {
+            const a = d.f32(k) * 0.7853982;
+            const r = std.select(d.f32(0.34), d.f32(0.15), k % 2 === 0);
+            const off = std.select(d.vec2f(std.cos(a), std.sin(a)) * r, d.vec2f(0), k === 8);
+            const q = d.vec3f(hp.x + off.x, hp.y + off.y, hp.z);
+            const sq = std.clamp(slotAt(q.x), 0, 10);
+            const sl = u.slots[d.u32(sq)];
+            const dg = std.select(sl.x, sl.y, q.y > CTR.y);
+            const qk = sq - 4 * std.floor(sq / 4);
+            const quv = d.vec2f((q.x - slotCenterX(sq)) / CTR.cardW + 0.5, 0.5 - (q.y - CTR.y) / CTR.cardH);
+            const wk = std.select(d.f32(0.07), d.f32(0.28), k === 8);
+            acc += glyph(dg, quv, d.f32(2)) * wk * std.select(d.f32(1), d.f32(0), qk > 2.5);
+          }
+          light += d.vec3f(1.0, 0.94, 0.84) * acc * u.glow * 0.1;
+        }
+      }
       if (u.spot2Int > 0.002) {
         light += BULB * beamScatter(ro, rd, depth, seed);
       }
