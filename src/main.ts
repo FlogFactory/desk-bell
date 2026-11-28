@@ -660,7 +660,7 @@ async function boot() {
     const focus = bellDist + (counterDist - bellDist) * ease;
     // Equal blur at both ends of the rack: the counter softens by exactly as much when the
     // bell is sharp as the bell softens when the counter is sharp.
-    const BLUR = 8; // px at 1080p
+    const BLUR = 30; // px at 1080p: how far out of focus the digits (or the bell) go
     const span = Math.max(counterDist - bellDist, 0.5);
     const cocFar = (BLUR * counterDist) / span;
     const cocNear = (BLUR * bellDist) / span;
