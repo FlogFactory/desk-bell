@@ -23,6 +23,15 @@ export const SLOT_COUNT = 11;
 
 export const GLYPH_CELL_W = 512;
 
+
+// Caustics: baked once at start-up. Photons from the lamp bounce off the resting brass onto a floor grid.
+const CAU_N = 512; // grid resolution
+const CAU_R = 5.0; // grid covers [-R, R] on the floor around the bell
+const CAU_PH = 3072; // photons per side
+const CAU_FIX = 256; // fixed-point scale for atomic accumulation
+const CAU_PLANE_Y = 3.0;
+const CAU_EMIT = 1.7; // half-size of the emitting square above the bell
+
 export const GLYPH_COLS = 6;
 export const GLYPH_ROWS = 2;
 
@@ -807,8 +816,151 @@ export function createRenderer(
     res = res * (1 - 0.26 * sH * sX);
     const litMain = (1 - AMB_BG) * std.min(spotLight(p), 1);
     const litBulb = spot2Cone(p) * 0.3;
-    return d.vec3f(res * 0.82) * (d.vec3f(AMB_BG) + BULB * (litMain + litBulb));
+    // the warm light the polished brass throws onto the floor (a static, baked texture)
+    const cuv = p.xz / (2 * CAU_R) + 0.5;
+    const cs = std.textureSampleLevel(causticSampled.$, causticSampler.$, cuv, 0).x;
+    const inGrid = std.step(0, cuv.x) * std.step(cuv.x, 1) * std.step(0, cuv.y) * std.step(cuv.y, 1);
+    return d.vec3f(res * 0.82) * (d.vec3f(AMB_BG) + BULB * (litMain + litBulb)) + BULB * cs * inGrid;
   };
+
+  // --------------------------------------------------------------------------
+  // caustics: light the polished brass throws onto the floor.
+  // 1. clear, 2. splat photons (lamp -> bell -> floor, atomically), 3. blur into a texture.
+
+  const photonGrid = root.createMutable(d.arrayOf(d.atomic(d.u32), CAU_N * CAU_N));
+  const causticTexture = root
+    .createTexture({ size: [CAU_N, CAU_N], format: 'rgba16float' })
+    .$usage('sampled', 'storage');
+  const causticSampled = causticTexture.createView(d.texture2d(d.f32));
+  const causticSampler = root.createSampler({
+    magFilter: 'linear',
+    minFilter: 'linear',
+    addressModeU: 'clamp-to-edge',
+    addressModeV: 'clamp-to-edge',
+  });
+  const causticLayout = tgpu.bindGroupLayout({
+    out: { storageTexture: d.textureStorage2d('rgba16float', 'write-only') },
+  });
+  const causticGroup = root.createBindGroup(causticLayout, { out: causticTexture });
+
+  const clearPhotons = tgpu.computeFn({
+    workgroupSize: [64],
+    in: { gid: d.builtin.globalInvocationId },
+  })(({ gid }) => {
+    'use gpu';
+    if (gid.x >= CAU_N * CAU_N) {
+      return;
+    }
+    std.atomicStore(photonGrid.$[gid.x], 0);
+  });
+
+  const splatPhotons = tgpu.computeFn({
+    workgroupSize: [8, 8],
+    in: { gid: d.builtin.globalInvocationId },
+  })(({ gid }) => {
+    'use gpu';
+    const jit = d.vec2f(hash21(d.vec2f(gid.xy)), hash21(d.vec2f(gid.yx) + d.vec2f(17.3, 5.1)));
+    const f = (d.vec2f(gid.xy) + jit) / CAU_PH;
+    const o = d.vec3f((f.x * 2 - 1) * CAU_EMIT, CAU_PLANE_Y, (f.y * 2 - 1) * CAU_EMIT);
+    const rd = std.normalize(o - d.vec3f(0, LAMP_H, 0));
+
+    // bounding sphere of the bell
+    const bc = o - d.vec3f(0, 0.72, 0);
+    const bq = std.dot(bc, rd);
+    const bdisc = bq * bq - (std.dot(bc, bc) - 1.58 * 1.58);
+    if (bdisc <= 0) {
+      return;
+    }
+    const sq = std.sqrt(bdisc);
+    let t = std.max(-bq - sq, 0);
+    const tEnd = -bq + sq;
+    let hit = false;
+    let mat = d.f32(0);
+    for (let i = 0; i < 56; i++) {
+      const m = bellMap(o + rd * t, 0, d.vec2f(0, 0), 0, 1); // the bell at rest
+      if (m.x < 0.002) {
+        hit = true;
+        mat = m.y;
+        break;
+      }
+      t += m.x * 0.95;
+      if (t > tEnd) {
+        break;
+      }
+    }
+    if (!hit || mat > 2.5 || (mat > 1.5 && mat < 2.5)) {
+      return;
+    }
+    const p = o + rd * t;
+    const n = calcNormalBell(p, 0.003);
+    const r = std.reflect(rd, n);
+    if (r.y > -0.03) {
+      return;
+    }
+    const tf = -p.y / r.y;
+    const h = p + r * tf;
+    const cu = (h.xz / (2 * CAU_R) + 0.5) * CAU_N;
+    if (cu.x < 0 || cu.y < 0 || cu.x >= CAU_N || cu.y >= CAU_N) {
+      return;
+    }
+    const nv = std.clamp(std.dot(n, -rd), 0, 1);
+    const fres = 0.62 + 0.38 * std.pow(1 - nv, 5);
+    const tanT = std.length(o.xz) / (LAMP_H - CAU_PLANE_Y);
+    const lampI = 1 - std.smoothstep(0.27, 0.33, tanT); // the resting spot cone
+    const w = fres * lampI * std.sqrt(lampI);
+    const idx = d.u32(cu.y) * d.u32(CAU_N) + d.u32(cu.x);
+    std.atomicAdd(photonGrid.$[idx], d.u32(w * CAU_FIX));
+  });
+
+  const resolvePhotons = tgpu.computeFn({
+    workgroupSize: [8, 8],
+    in: { gid: d.builtin.globalInvocationId },
+  })(({ gid }) => {
+    'use gpu';
+    // density probe: dense areas (the bright fan near the bell) get a tight kernel,
+    // sparse areas get a wide one so photon noise melts away
+    let dens = d.f32(0);
+    for (let j = -1; j <= 1; j++) {
+      for (let i = -1; i <= 1; i++) {
+        const x = std.clamp(d.i32(gid.x) + i, 0, CAU_N - 1);
+        const y = std.clamp(d.i32(gid.y) + j, 0, CAU_N - 1);
+        dens += d.f32(std.atomicLoad(photonGrid.$[d.u32(y) * d.u32(CAU_N) + d.u32(x)])) / CAU_FIX;
+      }
+    }
+    const sig2 = std.select(d.f32(60), d.f32(8), dens > 60);
+    let sum = d.f32(0);
+    let wsum = d.f32(0);
+    for (let j = -12; j <= 12; j++) {
+      for (let i = -12; i <= 12; i++) {
+        const x = d.i32(gid.x) + i;
+        const y = d.i32(gid.y) + j;
+        if (x >= 0 && y >= 0 && x < CAU_N && y < CAU_N) {
+          const wgt = std.exp(-d.f32(i * i + j * j) / sig2);
+          sum += d.f32(std.atomicLoad(photonGrid.$[d.u32(y) * d.u32(CAU_N) + d.u32(x)])) * wgt;
+          wsum += wgt;
+        }
+      }
+    }
+    // photons -> radiance: (photon area / cell area) * lamp strength
+    const radiance = (sum / std.max(wsum, 1) / CAU_FIX) * 0.0034 * 9.0;
+    std.textureStore(causticLayout.$.out, d.vec2u(gid.x, gid.y), d.vec4f(radiance, 0, 0, 1));
+  });
+
+  const clearPipeline = root.createComputePipeline({ compute: clearPhotons });
+  const splatPipeline = root.createComputePipeline({ compute: splatPhotons });
+  const resolveCausticPipeline = root.createComputePipeline({ compute: resolvePhotons });
+
+  /** Bake once: this is a static texture, never recomputed. */
+  let baked = false;
+  function bakeCaustics() {
+    if (baked) return;
+    baked = true;
+    const encoder = root.createCommandEncoder();
+    clearPipeline.with(encoder).dispatchWorkgroups(Math.ceil((CAU_N * CAU_N) / 64));
+    splatPipeline.with(encoder).dispatchWorkgroups(CAU_PH / 8, CAU_PH / 8);
+    resolveCausticPipeline.with(encoder).with(causticGroup).dispatchWorkgroups(CAU_N / 8, CAU_N / 8);
+    encoder.submit();
+  }
 
   // --------------------------------------------------------------------------
   // pass 1: the studio. `trace` shades one ray through screen position `uv`; the
@@ -1205,6 +1357,9 @@ export function createRenderer(
     resize,
     async compile() {
       await Promise.all([
+        clearPipeline.initAsync?.(),
+        splatPipeline.initAsync?.(),
+        resolveCausticPipeline.initAsync?.(),
         scenePipeline.initAsync(),
         resolvePipeline.initAsync(),
         postPipeline.initAsync(),
@@ -1214,6 +1369,7 @@ export function createRenderer(
       ]);
     },
     /** `scene` false = idle frame: reuse the last resolved image and only redraw the motes */
+    bakeCaustics,
     render(encoder: ReturnType<typeof root.createCommandEncoder>, scene = true) {
       if (scene) {
         scenePipeline.with(encoder).withColorAttachment({ view: sceneRender }).draw(3);

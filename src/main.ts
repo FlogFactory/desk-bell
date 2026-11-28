@@ -349,6 +349,7 @@ async function boot() {
 
   /* ------------------------------- frame --------------------------------- */
   await r.compile();
+  r.bakeCaustics(); // one-off: the caustic texture is static
   fadeStart = performance.now() / 1000;
 
   let last = performance.now() / 1000;
