@@ -106,7 +106,6 @@ async function boot() {
   // focus
   let focusT = 0;
   let focusHold = 0;
-  let beamA = 0; // 0..1: how far the game-show lamp has swung in
 
   // pointer parallax
   let px = 0;
@@ -353,7 +352,6 @@ async function boot() {
   let last = performance.now() / 1000;
   let causticKey = '';
   let aimX = 5;
-  let aimR = 1.6;
   const GROUP = 3 * CTR.pitch + CTR.commaPitch;
   const digitX = (i: number) => {
     const g = Math.floor(i / 3);
@@ -435,11 +433,6 @@ async function boot() {
     const focusTarget = busy || focusHold > 0 ? 1 : 0;
     const rate = focusTarget > focusT ? 12 : 0.75;
     focusT += (focusTarget - focusT) * (1 - Math.exp(-rate * dt));
-    {
-      const br = focusTarget > beamA ? 1.5 : 0.7;
-      beamA += (focusTarget - beamA) * (1 - Math.exp(-br * dt));
-      if (focusTarget > beamA) beamA = Math.min(focusTarget, beamA + 0.4 * dt); // finish the swing in
-    }
 
     // --- camera parallax / hover ---
     const sp = 1 - Math.exp(-4 * dt);
@@ -499,43 +492,30 @@ async function boot() {
 
     // --- upload ---
     const cam = camera();
-    // Game-show lamp. It frames the digit being changed, the next major digit (so a
-    // carry never lands in the dark) and every lesser digit to its right.
+    // second lamp: behind and just right of the viewer, following the digits that are flipping
     {
-      let minChanged = -1;
+      let sum = 0;
+      let cnt = 0;
       for (let i = 0; i < DIGITS; i++) {
         const [o, nn] = counter.state(i);
         if (o !== nn) {
-          minChanged = minChanged < 0 ? i : Math.min(minChanged, i);
+          sum += digitX(i);
+          cnt++;
         }
       }
-      if (minChanged >= 0) {
-        const first = Math.max(minChanged - 1, 0);
-        const x0 = digitX(first) - CTR.pitch * 0.5;
-        const x1 = digitX(DIGITS - 1) + CTR.pitch * 0.5;
-        const k = 1 - Math.exp(-5 * dt);
-        aimX += ((x0 + x1) / 2 - aimX) * k;
-        aimR += (Math.max((x1 - x0) / 2 + 0.45, 1.45) - aimR) * k;
-      }
+      if (cnt) aimX += ((sum / cnt) - aimX) * (1 - Math.exp(-6 * dt));
     }
-    const beamE = beamA * beamA * (3 - 2 * beamA);
     const fb = fit(canvasW / canvasH);
     const bf = basis(fb.pos, fb.aim);
-    const behind = [
+    const lamp = [
       fb.pos[0] + bf.rgt[0] * 3.4 - bf.f[0] * 3.5 + bf.up[0] * 0.9,
       fb.pos[1] + bf.rgt[1] * 3.4 - bf.f[1] * 3.5 + bf.up[1] * 0.9,
       fb.pos[2] + bf.rgt[2] * 3.4 - bf.f[2] * 3.5 + bf.up[2] * 0.9,
     ];
-    // it arrives from straight above as a pinpoint, then swings out to its final place and size
-    const above = [aimX, 9.5, CTR.z + 1.2];
-    const lamp = [0, 1, 2].map((i) => above[i] + (behind[i] - above[i]) * beamE);
     const tgt = [aimX, CTR.y, CTR.z];
     let ldir = [tgt[0] - lamp[0], tgt[1] - lamp[1], tgt[2] - lamp[2]];
     const ll = Math.hypot(...ldir);
     ldir = ldir.map((v) => v / ll);
-    const spotRadius = 0.3 + (aimR - 0.3) * beamE;
-    const spotTan = spotRadius / ll;
-    const spotInt = Math.min(1, beamA * 3.2);
     const bellDist = Math.hypot(cam.pos[0], cam.pos[1] - 0.75, cam.pos[2]);
     const counterDist = Math.hypot(cam.pos[0], cam.pos[1] - CTR.y, cam.pos[2] - CTR.z);
     const ease = focusT * focusT * (3 - 2 * focusT);
@@ -571,9 +551,9 @@ async function boot() {
       spotIn: 0.04,
       spotOut: 0.5,
       spot2Pos: d.vec3f(lamp[0], lamp[1], lamp[2]),
-      spot2Int: spotInt * spotInt * (3 - 2 * spotInt),
+      spot2Int: ease,
       spot2Dir: d.vec3f(ldir[0], ldir[1], ldir[2]),
-      spot2Tan: spotTan,
+      spot2Tan: 0.15,
       slots,
     });
 

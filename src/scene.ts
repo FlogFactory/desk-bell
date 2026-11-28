@@ -424,7 +424,6 @@ export function createRenderer(
   const AMB_BG = 0.018; // unlit floor / backdrop
   const AMB_COUNTER = 0.034; // the counter is a hair above the backdrop, so it can just be felt
   const LAMP_H = 9;
-  const WARM = d.vec3f(1.0, 0.8, 0.4); // game-show amber
 
   const spotLight = (p: d.v3f) => {
     'use gpu';
@@ -442,7 +441,7 @@ export function createRenderer(
     const dist = std.length(v);
     const cosA = std.dot(v / dist, u.spot2Dir);
     const tanA = std.sqrt(std.max(1 - cosA * cosA, 0)) / std.max(cosA, 0.001);
-    const cone = 1 - std.smoothstep(u.spot2Tan * 0.62, u.spot2Tan, tanA);
+    const cone = 1 - std.smoothstep(u.spot2Tan * 0.3, u.spot2Tan, tanA);
     return cone * std.sqrt(cone) * u.spot2Int * std.select(d.f32(0), d.f32(1), cosA > 0);
   };
 
@@ -756,12 +755,11 @@ export function createRenderer(
     const l2 = u.spot2Pos - p;
     const l2n = l2 / std.length(l2);
     const diff2 = std.max(std.dot(n, l2n), 0) * spot2Cone(p);
-    const litMain = AMB_COUNTER + (1 - AMB_COUNTER) * std.min(spotLight(p), 1);
-    const litWarm = diff2 * 1.25;
+    const lit = AMB_COUNTER + (1 - AMB_COUNTER) * std.min(spotLight(p) + diff2 * 1.15, 1);
     const hv = std.normalize(l2n + v);
     const glint = std.pow(std.max(std.dot(nCoat, hv), 0), 380) * spot2Cone(p) * faceAmt;
     const sheen = std.pow(std.max(std.dot(nCoat, hv), 0), 40) * spot2Cone(p) * faceAmt * 0.12;
-    return col * (d.vec3f(litMain) + WARM * litWarm) + WARM * (glint * 9 + sheen);
+    return col * lit + d.vec3f(1, 0.97, 0.9) * (glint * 9 + sheen);
   };
 
   const floorShade = (p: d.v3f) => {
@@ -788,13 +786,12 @@ export function createRenderer(
     const sH = std.smoothstep(-0.3, 0.3, h) * (1 - std.smoothstep(top - pen, top + pen, h));
     const sX = 1 - std.smoothstep(HALF_W - pen, HALF_W + pen, std.abs(x));
     res = res * (1 - 0.26 * sH * sX);
-    const litMain = AMB_BG + (1 - AMB_BG) * std.min(spotLight(p), 1);
-    const litWarm = spot2Cone(p) * 0.3;
+    const lit = AMB_BG + (1 - AMB_BG) * std.min(spotLight(p) + spot2Cone(p) * 0.28, 1);
     // warm light thrown off the polished brass
     const cuv = p.xz / (2 * CAU_R) + 0.5;
     const cs = std.textureSampleLevel(causticSampled.$, causticSampler.$, cuv, 0).x;
     const inGrid = std.step(0, cuv.x) * std.step(cuv.x, 1) * std.step(0, cuv.y) * std.step(cuv.y, 1);
-    return d.vec3f(res * 0.82) * (d.vec3f(litMain) + WARM * litWarm) + d.vec3f(1.0, 0.78, 0.46) * cs * inGrid;
+    return d.vec3f(res * lit * 0.82) + d.vec3f(1.0, 0.78, 0.46) * cs * inGrid;
   };
 
   // --------------------------------------------------------------------------
@@ -1012,7 +1009,7 @@ export function createRenderer(
     if (u.spot2Int > 0.002) {
       const px = uv * u.res;
       const seed = std.fract(52.9829189 * std.fract(0.06711056 * px.x + 0.00583715 * px.y));
-      col += WARM * beamScatter(ro, rd, std.min(depth, 48), seed);
+      col += d.vec3f(1, 0.95, 0.85) * beamScatter(ro, rd, std.min(depth, 48), seed);
     }
     return d.vec4f(col, depth);
   };
@@ -1214,14 +1211,14 @@ export function createRenderer(
       const zc = std.max(z, 0.5);
       const ndc = d.vec2f(x / (zc * u.tanHalf * aspect), y / (zc * u.tanHalf));
 
-      // size: never below ~1.4px so tiny far motes don't flicker; dim them by the lost area
-      const rad = 0.014 + 0.02 * h4 * h4;
+      // size: never below ~0.9px so tiny far motes don't flicker; dim them by the lost area
+      const rad = 0.006 + 0.009 * h4 * h4;
       let ry = rad / (zc * u.tanHalf);
       const radPx = ry * 0.5 * u.res.y;
       let dim = d.f32(1);
-      if (radPx < 1.4) {
-        dim = (radPx / 1.4) * (radPx / 1.4);
-        ry = 1.4 / (0.5 * u.res.y);
+      if (radPx < 0.9) {
+        dim = (radPx / 0.9) * (radPx / 0.9);
+        ry = 0.9 / (0.5 * u.res.y);
       }
       const rx = ry / aspect;
 
@@ -1236,7 +1233,7 @@ export function createRenderer(
       const twinkle = 0.55 + 0.45 * std.sin(t * (0.7 + 1.6 * h3) + id * 5.0);
       const bright = (main * 0.55 + beam * 1.3) * twinkle * dim;
       const warmAmt = beam / std.max(main * 0.55 + beam, 0.0001);
-      const tint = std.mix(d.vec3f(1, 0.97, 0.92), WARM, warmAmt);
+      const tint = std.mix(d.vec3f(1, 0.97, 0.92), d.vec3f(1, 0.95, 0.85), warmAmt);
       const visible = std.select(d.f32(0), d.f32(1), z > 0.6);
       return {
         $position: d.vec4f(ndc + corner * d.vec2f(rx, ry), 0.5, 1),
