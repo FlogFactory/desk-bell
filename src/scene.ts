@@ -640,7 +640,7 @@ export function createRenderer(
     const patina = vnoise(d.vec2f(p.x * 4.0 + p.y * 7.0, p.z * 4.0 - p.y * 5.0));
     tint = 0.9 + 0.1 * patina;
     const fpx = (t * 2 * u.tanHalf) / u.res.y;
-    const bumpK = std.select(std.select(d.f32(0.12), d.f32(0.32), mat < 2.5), d.f32(0.42), mat < 1.5);
+    const bumpK = std.select(std.select(d.f32(0.06), d.f32(0.16), mat < 2.5), d.f32(0.21), mat < 1.5);
     n = bumpNormal(p, n, bumpK, fpx);
 
     if (mat < 1.5) {
