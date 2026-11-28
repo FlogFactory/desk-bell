@@ -625,8 +625,7 @@ export function createRenderer(
     let col = env * fres * tint * occl;
     // warm bounce from the brass itself keeps shadowed flutes from going black
     col += d.vec3f(0.16, 0.09, 0.03) * (0.5 + 0.5 * n.y) * ao * tint;
-    const lit = AMB_BG + (1 - AMB_BG) * spotLight(p);
-    return col * lit;
+    return col * (d.vec3f(AMB_BG) + BULB * ((1 - AMB_BG) * spotLight(p)));
   };
 
   const shadeCounter = (p: d.v3f, rd: d.v3f, mat: number, t: number) => {
@@ -757,7 +756,7 @@ export function createRenderer(
     const l2 = u.spot2Pos - p;
     const l2n = l2 / std.length(l2);
     const diff2 = std.max(std.dot(n, l2n), 0) * spot2Cone(p);
-    const litMain = AMB_COUNTER + (1 - AMB_COUNTER) * std.min(spotLight(p), 1);
+    const litMain = (1 - AMB_COUNTER) * std.min(spotLight(p), 1);
     const litBulb = diff2 * 1.2;
 
     // the polished face mirrors the pool of light on the floor in front of it
@@ -773,7 +772,7 @@ export function createRenderer(
     const glint = std.pow(ndh, 160) * lamp2;
     const sheen = std.pow(ndh, 18) * lamp2 * 0.36;
     return (
-      col * (d.vec3f(litMain) + BULB * litBulb) +
+      col * (d.vec3f(AMB_COUNTER) + BULB * (litMain + litBulb)) +
       mirror * fres * 0.35 * faceAmt * ao +
       BULB * (glint * 16.8 + sheen)
     );
@@ -803,13 +802,13 @@ export function createRenderer(
     const sH = std.smoothstep(-0.3, 0.3, h) * (1 - std.smoothstep(top - pen, top + pen, h));
     const sX = 1 - std.smoothstep(HALF_W - pen, HALF_W + pen, std.abs(x));
     res = res * (1 - 0.26 * sH * sX);
-    const litMain = AMB_BG + (1 - AMB_BG) * std.min(spotLight(p), 1);
+    const litMain = (1 - AMB_BG) * std.min(spotLight(p), 1);
     const litBulb = spot2Cone(p) * 0.3;
     // warm light thrown off the polished brass
     const cuv = p.xz / (2 * CAU_R) + 0.5;
     const cs = std.textureSampleLevel(causticSampled.$, causticSampler.$, cuv, 0).x;
     const inGrid = std.step(0, cuv.x) * std.step(cuv.x, 1) * std.step(0, cuv.y) * std.step(cuv.y, 1);
-    return d.vec3f(res * 0.82) * (d.vec3f(litMain) + BULB * litBulb) + d.vec3f(1.0, 0.78, 0.46) * cs * inGrid;
+    return d.vec3f(res * 0.82) * (d.vec3f(AMB_BG) + BULB * (litMain + litBulb)) + d.vec3f(1.0, 0.78, 0.46) * cs * inGrid;
   };
 
   // --------------------------------------------------------------------------
@@ -1251,7 +1250,7 @@ export function createRenderer(
       const twinkle = 0.55 + 0.45 * std.sin(t * (0.7 + 1.6 * h3) + id * 5.0);
       const bright = (main * 0.55 + beam * 1.3) * twinkle * dim;
       const warmAmt = beam / std.max(main * 0.55 + beam, 0.0001);
-      const tint = std.mix(d.vec3f(1, 0.97, 0.92), BULB, warmAmt);
+      const tint = BULB;
       const visible = std.select(d.f32(0), d.f32(1), z > 0.6);
       return {
         $position: d.vec4f(ndc + corner * d.vec2f(rx, ry), 0.5, 1),
