@@ -173,13 +173,15 @@ async function boot() {
   const PITCH = Math.atan2(0.3, 1);
   const DIR = [0, Math.sin(PITCH), Math.cos(PITCH)];
   const HX = COUNTER_WIDTH / 2 + 0.15;
-  const stacked = (aspect: number) => aspect < 0.85; // portrait: three rows of three digits
+  // The digits always stay on one line. (The stacked three-row layout still exists in the
+  // shader behind `stack`, but nothing turns it on.)
+  const stacked = (_aspect: number) => false;
+  // the bell's silhouette and front edge (not its near corners, which would over-constrain a close camera)
   const bellPts = [
-    [-1.3, 0, 1.3],
-    [1.3, 0, 1.3],
-    [-1.3, 0, -1.3],
-    [1.3, 0, -1.3],
+    [-1.32, 0, 0],
+    [1.32, 0, 0],
     [0, 1.6, 0],
+    [0, 0, 0.85],
   ];
   const ptsFor = (stack: boolean) => {
     if (!stack) {
@@ -224,7 +226,7 @@ async function boot() {
     const PTS = ptsFor(stack);
     const tanHalf = stack
       ? Math.min(0.9, Math.max(0.34, 0.34 * Math.pow(1.78 / aspect, 0.75)))
-      : Math.min(1.0, Math.max(0.34, 0.34 * Math.pow(1.78 / aspect, 0.9)));
+      : Math.min(1.2, Math.max(0.34, 0.34 * Math.pow(1.78 / aspect, 0.9)));
     let oy = stack ? 3 : 1.8;
     let D = stack ? 2.5 : 5;
     const aimZ = -1.5;
