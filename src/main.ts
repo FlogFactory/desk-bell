@@ -70,7 +70,9 @@ async function boot() {
   const mobile =
     matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) < 700;
   const [atlas, bump] = await Promise.all([makeGlyphAtlas(), makeBrassBump(mobile ? 512 : 1024)]);
-  const r = createRenderer(root, context, format, atlas, bump, { photons: mobile ? 1536 : 3072 });
+  // ?bell=chrome shows the alternative model (the classic chrome call bell); B switches
+  const model = new URLSearchParams(location.search).get('bell') === 'chrome' ? 1 : 0;
+  const r = createRenderer(root, context, format, atlas, bump, { photons: mobile ? 1536 : 3072, model });
 
   const audio = new BellAudio();
   const counter = new FlipCounter();
@@ -188,7 +190,7 @@ async function boot() {
   const bellPts = [
     [-1.32, 0, 0],
     [1.32, 0, 0],
-    [0, 1.6, 0],
+    [0, model === 1 ? 1.95 : 1.6, 0],
     [0, 0, 0.85],
   ];
   const ptsFor = (stack: boolean) => {
@@ -209,7 +211,7 @@ async function boot() {
       [0, CTR.cardH, CTR.z],
       [-half, 0, 0],
       [half, 0, 0],
-      [0, 1.6, 0],
+      [0, model === 1 ? 1.95 : 1.6, 0],
       [0, 0, 0.85],
     ];
   };
@@ -444,6 +446,13 @@ async function boot() {
     dirty = true;
   });
   window.addEventListener('keydown', (e) => {
+    if (e.code === 'KeyB' && !e.repeat && !e.metaKey && !e.ctrlKey) {
+      const q = new URLSearchParams(location.search);
+      if (model === 1) q.delete('bell');
+      else q.set('bell', 'chrome');
+      location.search = q.toString();
+      return;
+    }
     if ((e.code === 'Space' || e.code === 'Enter') && !e.repeat) {
       e.preventDefault();
       pressDown();
