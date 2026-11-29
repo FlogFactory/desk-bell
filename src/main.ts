@@ -12,6 +12,7 @@ import {
   ROWP,
   SLOT_COUNT,
   createRenderer,
+  renderOptions,
 } from './scene';
 
 const canvas = document.getElementById('stage') as HTMLCanvasElement;
@@ -70,7 +71,7 @@ async function boot() {
   const mobile =
     matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) < 700;
   const [atlas, bump] = await Promise.all([makeGlyphAtlas(), makeBrassBump(mobile ? 512 : 1024)]);
-  const r = createRenderer(root, context, format, atlas, bump, { photons: mobile ? 1536 : 3072 });
+  const r = createRenderer(root, context, format, atlas, bump, renderOptions(mobile));
 
   const audio = new BellAudio();
   const counter = new FlipCounter();

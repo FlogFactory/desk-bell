@@ -269,13 +269,18 @@ const bellMap = (p: d.v3f, press: number, tilt: d.v2f, lift: number, fast: numbe
 /*  Pipeline factory                                                           */
 /* -------------------------------------------------------------------------- */
 
+// phones: fewer photons to splat, and no halation pass, so it stays smooth
+export function renderOptions(mobile: boolean) {
+  return { photons: mobile ? 1536 : 3072, halation: !mobile };
+}
+
 export function createRenderer(
   root: Awaited<ReturnType<typeof tgpu.init>>,
   context: GPUCanvasContext,
   presentationFormat: GPUTextureFormat,
   glyphAtlas: ImageBitmap,
   bumpMap: ImageBitmap,
-  opts: { photons: number },
+  opts: { photons: number; halation: boolean },
 ) {
   const CAU_PH = opts.photons; // photons per side (fewer on phones)
   const frame = root.createUniform(Frame);
@@ -1366,6 +1371,9 @@ export function createRenderer(
   });
 
   const HALATION = 0.06; // warm glow round the pool of light (half of the original 0.12)
+  // phones: the halo taps are the expensive half of this pass, so the loop is
+  // specialised away at transpile time when the flag is false
+  const HALATION_ON = opts.halation;
 
   // full-resolution composite: sharp where in focus, the half-res blur where not, the light
   // shafts added sharp on top; tone map, vignette
@@ -1405,11 +1413,13 @@ export function createRenderer(
           bloom += std.max(s1.xyz - 0.8, d.vec3f(0)) * std.select(d.f32(0), d.f32(1), s1.w < limit);
           bloom += std.max(s2.xyz - 0.8, d.vec3f(0)) * std.select(d.f32(0), d.f32(1), s2.w < limit);
         }
-        for (let j = 0; j < 8; j++) {
-          const a = d.f32(j) * 0.7853982 + 0.1;
-          const dir = d.vec2f(std.cos(a), std.sin(a));
-          const s3 = std.textureSampleLevel(compositeLayout.$.down, linearSampler.$, uv + dir * h * 26.0, 0);
-          halo += std.max(s3.xyz - 0.25, d.vec3f(0)) * std.select(d.f32(0), d.f32(1), s3.w < limit);
+        if (HALATION_ON) {
+          for (let j = 0; j < 8; j++) {
+            const a = d.f32(j) * 0.7853982 + 0.1;
+            const dir = d.vec2f(std.cos(a), std.sin(a));
+            const s3 = std.textureSampleLevel(compositeLayout.$.down, linearSampler.$, uv + dir * h * 26.0, 0);
+            halo += std.max(s3.xyz - 0.25, d.vec3f(0)) * std.select(d.f32(0), d.f32(1), s3.w < limit);
+          }
         }
         c = c + bloom * (0.5 / 12.0) + halo * d.vec3f(1.0, 0.62, 0.32) * (HALATION / 8.0);
       }
