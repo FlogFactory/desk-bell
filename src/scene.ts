@@ -73,7 +73,6 @@ export const Frame = d.struct({
   spot2Int: d.f32,
   spot2Dir: d.vec3f,
   spot2Tan: d.f32,
-  strike: d.f32, // seconds since the bell was last struck (drives the dust)
   breath: d.f32, // the lamp's slow drift, about +-1%
   // (old digit, new digit, flap angle, unused) per counter slot
   slots: d.arrayOf(d.vec4f, SLOT_COUNT),
@@ -1364,6 +1363,8 @@ export function createRenderer(
     targets: { format: 'rgba16float' },
   });
 
+  const HALATION = 0.06; // warm glow round the pool of light (half of the original 0.12)
+
   // full-resolution composite: sharp where in focus, the half-res blur where not; tone map, vignette
   const postPipeline = root.createRenderPipeline({
     vertex: common.fullScreenTriangle,
@@ -1405,7 +1406,7 @@ export function createRenderer(
           const s3 = std.textureSampleLevel(compositeLayout.$.down, linearSampler.$, uv + dir * h * 26.0, 0);
           halo += std.max(s3.xyz - 0.25, d.vec3f(0)) * std.select(d.f32(0), d.f32(1), s3.w < limit);
         }
-        c = c + bloom * (0.5 / 12.0) + halo * d.vec3f(1.0, 0.62, 0.32) * (0.12 / 8.0);
+        c = c + bloom * (0.5 / 12.0) + halo * d.vec3f(1.0, 0.62, 0.32) * (HALATION / 8.0);
       }
 
       // soft shoulder so the whites land exactly on paper-white, not clipped
@@ -1461,8 +1462,7 @@ export function createRenderer(
   // dust motes: drifting specks that only show where the lamps reach. Drawn additively
   // over the resolved frame (depth-tested against the scene), then blurred by the DOF.
 
-  const MOTES = 260;
-  const PUFFS = 22; // dust shaken off the desk (14) and specks lifted off the brass (8) when it is struck
+  const MOTES = 130;
   // hdrTexture: the resolved frame plus light shafts. dofTexture: its half-res blur.
   // finalTexture: the finished, tone-mapped frame (screen format), kept for idle frames.
   let hdrTexture = makeTarget(4, 4);
@@ -1534,40 +1534,11 @@ export function createRenderer(
       const h3 = hash11(id * 3.73 + 13.0);
       const h4 = hash11(id * 5.19 + 3.0);
       const t = u.time;
-      let p = d.vec3f(
+      const p = d.vec3f(
         -9 + 18 * h1 + std.sin(t * 0.11 * (0.6 + h4) + id) * 0.9,
         0.2 + 6.2 * h2 + std.sin(t * 0.08 * (0.5 + h1) + id * 1.7) * 0.55,
         -9 + 16 * h3 + std.cos(t * 0.09 * (0.6 + h2) + id * 2.3) * 0.9,
       );
-      let rad = 0.006 + 0.009 * h4 * h4;
-      let life = d.f32(1);
-      let puff = d.f32(0);
-      let pgain = d.f32(1);
-      if (id >= MOTES) {
-        // a strike: dust jumps off the desk round the base, and a few specks lift off the brass
-        puff = 1;
-        const kk = id - MOTES;
-        const g1 = hash11(kk * 1.91 + 3.0);
-        const g2 = hash11(kk * 4.7 + 1.0);
-        const g3 = hash11(kk * 7.3 + 5.0);
-        const age = std.max(u.strike - 0.02 - g3 * 0.05, 0);
-        const ang = g1 * 6.2831853;
-        if (kk < 14) {
-          pgain = 0.65;
-          const out = 1.22 + 0.12 * g2 + (0.5 + 1.1 * g3) * (1 - std.exp(-age * 2.4));
-          const up = 0.03 + (0.15 + 0.45 * g2) * (1 - std.exp(-age * 1.4));
-          p = d.vec3f(std.cos(ang) * out, up, std.sin(ang) * out);
-          rad = 0.05 + 0.07 * (1 - std.exp(-age * 1.2)); // puffs swell as they thin out
-          life = std.smoothstep(0.0, 0.06, age) * (1 - std.smoothstep(0.3, 1.5 + g3, age));
-        } else {
-          pgain = 1.3;
-          const out = 0.62 + 0.18 * g2 + 0.12 * (1 - std.exp(-age * 0.8));
-          const up = 0.75 + 0.7 * g3 + 0.55 * (1 - std.exp(-age * 0.9));
-          p = d.vec3f(std.cos(ang) * out, up, std.sin(ang) * out);
-          rad = 0.012;
-          life = std.smoothstep(0.0, 0.05, age) * (1 - std.smoothstep(0.8, 2.6, age));
-        }
-      }
       const v = p - u.camPos;
       const z = std.dot(v, u.camFwd);
       const aspect = u.res.x / u.res.y;
@@ -1579,6 +1550,7 @@ export function createRenderer(
       // size: never below ~0.9px so tiny far motes don't flicker; dim them by the lost area.
       // They are drawn after the depth-of-field pass, so each carries its own defocus: out of
       // focus it grows and spreads its light over the larger disc.
+      const rad = 0.006 + 0.009 * h4 * h4;
       const radPx = (rad / (zc * u.tanHalf)) * 0.5 * u.res.y;
       const baseR = std.max(radPx, 0.9);
       const blurPx = cocOf(std.length(v), u.focus, u.cocScale) * 0.7;
@@ -1599,22 +1571,25 @@ export function createRenderer(
       const main = spotLight(p);
       const beam = spot2Cone(p);
       const twinkle = 0.55 + 0.45 * std.sin(t * (0.7 + 1.6 * h3) + id * 5.0);
-      const gain = pgain;
-      const bright = (main * 0.55 + beam * 1.3) * std.select(twinkle, d.f32(1), puff > 0.5) * dim * life * gain;
+      // the ambient dust is half as bright as it was
+      const bright = (main * 0.55 + beam * 1.3) * twinkle * dim * 0.5;
       const warmAmt = beam / std.max(main * 0.55 + beam, 0.0001);
       const tint = BULB;
       const visible = std.select(d.f32(0), d.f32(1), z > 0.6);
+      const clip = ndc + corner * d.vec2f(rx, ry);
       return {
-        $position: d.vec4f(ndc + corner * d.vec2f(rx, ry), 0.5, 1),
+        $position: d.vec4f(clip, 0.5, 1),
         quad: corner,
         glow: tint * bright * visible,
         dist: std.length(v),
+        // where this fragment sits on screen, as a 0..1 uv (the screen is not the scene's size)
+        suv: d.vec2f(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5),
       };
     },
-    fragment: ({ quad, glow, dist, $position }) => {
+    fragment: ({ quad, glow, dist, suv }) => {
       'use gpu';
       const u = frame.$;
-      const scene = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, $position.xy / u.res, 0);
+      const scene = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, suv, 0);
       const r2 = std.dot(quad, quad);
       const fall = std.exp(-r2 * 4.0) * std.step(r2, 1.0) * std.select(d.f32(0), d.f32(1), dist < scene.w);
       // the frame is already tone-mapped: encode the speck for the screen and screen-blend it on
@@ -1729,7 +1704,7 @@ export function createRenderer(
         .with(encoder)
         .with(sceneGroup)
         .withColorAttachment({ view: context, loadOp: 'load' })
-        .draw(6, motes ? MOTES + PUFFS : 0);
+        .draw(6, motes ? MOTES : 0);
     },
   };
 }

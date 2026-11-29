@@ -717,7 +717,6 @@ async function boot() {
       spot2Int: beamT * beamT * (3 - 2 * beamT),
       spot2Dir: d.vec3f(ldir[0], ldir[1], ldir[2]),
       spot2Tan: 0.15,
-      strike: vibT,
       // the lamp breathes: two slow, incommensurate swells, about +-1% in all
       breath: 0.0075 * Math.sin(timeAcc * 0.31) + 0.0045 * Math.sin(timeAcc * 0.83 + 1.3),
       slots,
