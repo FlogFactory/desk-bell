@@ -1518,17 +1518,20 @@ export function createRenderer(
       const warmAmt = beam / std.max(main * 0.55 + beam, 0.0001);
       const tint = BULB;
       const visible = std.select(d.f32(0), d.f32(1), z > 0.6);
+      const clip = ndc + corner * d.vec2f(rx, ry);
       return {
-        $position: d.vec4f(ndc + corner * d.vec2f(rx, ry), 0.5, 1),
+        $position: d.vec4f(clip, 0.5, 1),
         quad: corner,
         glow: tint * bright * visible,
         dist: std.length(v),
+        // where this fragment sits on screen, as a 0..1 uv (the screen is not the scene's size)
+        suv: d.vec2f(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5),
       };
     },
-    fragment: ({ quad, glow, dist, $position }) => {
+    fragment: ({ quad, glow, dist, suv }) => {
       'use gpu';
       const u = frame.$;
-      const scene = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, $position.xy / u.res, 0);
+      const scene = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, suv, 0);
       const r2 = std.dot(quad, quad);
       const fall = std.exp(-r2 * 4.0) * std.step(r2, 1.0) * std.select(d.f32(0), d.f32(1), dist < scene.w);
       // the frame is already tone-mapped: encode the speck for the screen and screen-blend it on
