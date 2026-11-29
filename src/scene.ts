@@ -73,6 +73,8 @@ export const Frame = d.struct({
   spot2Int: d.f32,
   spot2Dir: d.vec3f,
   spot2Tan: d.f32,
+  strike: d.f32, // seconds since the bell was last struck (drives the dust)
+  breath: d.f32, // the lamp's slow drift, about +-1%
   // (old digit, new digit, flap angle, unused) per counter slot
   slots: d.arrayOf(d.vec4f, SLOT_COUNT),
 });
@@ -500,7 +502,7 @@ export function createRenderer(
     'use gpu';
     const u = frame.$;
     // the shaft is inside a cylinder around the vertical axis: skip rays that miss it
-    const rMax = (LAMP_H + 0.5) * u.spotOut;
+    const rMax = (LAMP_H + 0.5) * u.spotOut * 1.8;
     const a = std.dot(rd.xz, rd.xz);
     const b = std.dot(ro.xz, rd.xz);
     const c = std.dot(ro.xz, ro.xz) - rMax * rMax;
@@ -518,7 +520,9 @@ export function createRenderer(
             const tanT = std.length(q.xz) / (LAMP_H - q.y);
             const cone = 1 - std.smoothstep(u.spotIn, u.spotOut, tanT);
             const dens = 0.55 + 0.45 / (1 + q.y * q.y * 0.35); // dust hangs lower
-            acc += cone * dens;
+            // faint haze: dust that hangs round the beam, thickest at its edge, thinning outward
+            const haze = 0.1 * std.exp(-(tanT * tanT) / 0.14);
+            acc += (cone + haze) * dens;
           }
         }
         acc = acc * dt * 0.02;
@@ -810,6 +814,12 @@ export function createRenderer(
     const ink = d.vec3f(0.92, 0.92, 0.94) * (1 + grain * 1.6 + mottle); // white print
     let albedo = std.mix(paper, ink, inkAmt);
     albedo = std.mix(d.vec3f(0.07, 0.07, 0.08), albedo, faceAmt);
+    // years of use: the black rubs through to grey along the card edges, dust settles on the faces
+    const edgeD = std.min(std.min(uv.x, 1 - uv.x) * CTR.cardW, std.min(uv.y, 1 - uv.y) * CTR.cardH);
+    const rub = (1 - std.smoothstep(0.0, 0.06, edgeD)) * (0.4 + 0.6 * vnoise(uv * d.vec2f(60, 90) + d.vec2f(s * 3.0, 1.0)));
+    const dustT = 0.7 * vnoise(uv * d.vec2f(25, 40) + d.vec2f(s * 9.0, 2.0)) + 0.3 * vnoise(uv * 140.0);
+    albedo = albedo + d.vec3f(0.05, 0.05, 0.052) * rub * (1 - inkAmt) * faceAmt;
+    albedo = albedo + d.vec3f(0.012) * std.max(dustT - 0.3, 0) * (1 - inkAmt) * faceAmt;
 
     // the hinge seam, antialiased against the pixel footprint
     const aa = std.max(fp, 0.0005);
@@ -848,9 +858,21 @@ export function createRenderer(
   };
 
   /** A soft, glossy reflection of the bell in the varnished desk: rgb plus coverage. */
-  const deskReflection = (p: d.v3f, r: d.v3f) => {
+  const deskReflection = (p: d.v3f, r0: d.v3f) => {
     'use gpu';
     const u = frame.$;
+    // while the bell rings, the mirror image shivers: a fine, fast ripple in the reflected ray
+    const ph = u.phase;
+    const r = std.normalize(
+      r0 +
+        u.vib *
+          18.0 *
+          d.vec3f(
+            std.sin(p.x * 23.0 + ph) + std.sin(p.z * 31.0 - ph * 1.3),
+            0.0,
+            std.sin(p.z * 27.0 + ph * 0.8) + 0.5 * std.sin(p.x * 19.0 + ph * 0.6),
+          ),
+    );
     let best = d.f32(1);
     let tBest = d.f32(0.04);
     const bc = p - d.vec3f(0, 0.72, 0);
@@ -938,8 +960,15 @@ export function createRenderer(
     const u = frame.$;
     const vv = p - u.camPos;
     const view = vv / std.length(vv);
+    // melamine: a smooth laminate with a very fine speckle, and a bloom of settled dust
+    const vdist = std.length(vv);
+    const fpz = (vdist * 2 * u.tanHalf) / u.res.y / std.max(std.abs(view.y), 0.03);
+    const speckFade = 1 - std.smoothstep(0.004, 0.02, fpz);
+    const speck = vnoise(p.xz * 70.0) - 0.5 + 0.5 * (vnoise(p.xz * 160.0 + d.vec2f(7.3, 1.9)) - 0.5);
+    const dust = 0.6 * vnoise(p.xz * 2.3) + 0.4 * vnoise(p.xz * 9.0 + d.vec2f(3.1, 8.7)) - 0.5;
+    const wearMul = 1 + 0.045 * speck * speckFade + 0.06 * dust;
     let col =
-      d.vec3f(ab * 1.04 * 0.82) + BULB * (litMain + litBulb) * (res * 0.82 * occl) * FLOOR_ALBEDO + BULB * cs * inGrid;
+      d.vec3f(ab * 1.04 * 0.82) + BULB * (litMain + litBulb) * (res * 0.82 * occl) * FLOOR_ALBEDO * wearMul + BULB * cs * inGrid;
 
     // a glossy, blurred reflection of the bell, strongest at grazing angles
     if (dr < 4.5 && litMain > 0.002) {
@@ -1270,6 +1299,7 @@ export function createRenderer(
   const compositeLayout = tgpu.bindGroupLayout({
     scene: { texture: d.texture2d(d.f32) },
     dof: { texture: d.texture2d(d.f32) },
+    down: { texture: d.texture2d(d.f32) },
   });
 
   // Pre-filter to half resolution (a 4x4 tent), so the gather averages smooth pixels, not sparkle.
@@ -1367,6 +1397,30 @@ export function createRenderer(
       const wB = std.smoothstep(0.3, 1.6, cocC);
       let c = centre.xyz + (blurred.xyz - centre.xyz) * wB;
 
+      // film: bloom round the brightest highlights, and a faint warm halation round the pool of light.
+      // Both read the half-res frame, and only from things nearer than the counter (it is left alone).
+      {
+        const h = d.vec2f(2) / u.res; // one half-res texel
+        const limit = std.length(u.camPos - d.vec3f(0, CTR.y, CTR.z)) - 2.0;
+        let bloom = d.vec3f(0);
+        let halo = d.vec3f(0);
+        for (let j = 0; j < 6; j++) {
+          const a = d.f32(j) * 1.0471976 + 0.3;
+          const dir = d.vec2f(std.cos(a), std.sin(a));
+          const s1 = std.textureSampleLevel(compositeLayout.$.down, linearSampler.$, uv + dir * h * 5.0, 0);
+          const s2 = std.textureSampleLevel(compositeLayout.$.down, linearSampler.$, uv + dir * h * 13.0, 0);
+          bloom += std.max(s1.xyz - 0.8, d.vec3f(0)) * std.select(d.f32(0), d.f32(1), s1.w < limit);
+          bloom += std.max(s2.xyz - 0.8, d.vec3f(0)) * std.select(d.f32(0), d.f32(1), s2.w < limit);
+        }
+        for (let j = 0; j < 8; j++) {
+          const a = d.f32(j) * 0.7853982 + 0.1;
+          const dir = d.vec2f(std.cos(a), std.sin(a));
+          const s3 = std.textureSampleLevel(compositeLayout.$.down, linearSampler.$, uv + dir * h * 26.0, 0);
+          halo += std.max(s3.xyz - 0.25, d.vec3f(0)) * std.select(d.f32(0), d.f32(1), s3.w < limit);
+        }
+        c = c + bloom * (0.5 / 12.0) + halo * d.vec3f(1.0, 0.62, 0.32) * (0.12 / 8.0);
+      }
+
       // soft shoulder so the whites land exactly on paper-white, not clipped
       const over = std.max(c - 0.82, d.vec3f(0));
       c = std.min(c, d.vec3f(0.82)) + 0.18 * std.tanh(over / 0.18);
@@ -1391,12 +1445,33 @@ export function createRenderer(
     targets: { format: presentationFormat },
   });
 
-  // the finished frame is kept; idle frames only copy it to the screen and redraw the motes
+  // The finished frame is kept; idle frames only copy it to the screen and redraw the motes.
+  // The camera's film look lives here so it stays alive on idle frames: lateral colour fringing
+  // toward the edges, a live grain, and the lamp's slow breathing.
   const presentPipeline = root.createRenderPipeline({
     vertex: common.fullScreenTriangle,
     fragment: tgpu.fragmentFn({ in: { uv: d.vec2f }, out: d.vec4f })(({ uv }) => {
       'use gpu';
-      return std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv, 0);
+      const u = frame.$;
+      let c = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv, 0).xyz;
+      {
+        const dir = uv - d.vec2f(0.5);
+        const off = dir * (0.0034 * std.length(dir));
+        c.x = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv + off, 0).x;
+        c.z = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv - off, 0).z;
+        // grain: new every 1/24 s, two uniform samples summed so it is soft-edged
+        const px = uv * u.res;
+        const f = std.floor(u.time * 24.0);
+        const n = hash21(px + d.vec2f(f * 37.1, f * 17.3)) + hash21(px * 1.7 + d.vec2f(f * 11.9, f * 53.7)) - 1.0;
+        const lum0 = std.dot(c, d.vec3f(0.299, 0.587, 0.114));
+        c = c + d.vec3f(n * 0.045 * std.smoothstep(0.004, 0.09, lum0));
+      }
+      {
+        // the lamp breathes a hair: only where there is light to breathe
+        const lum = std.dot(c, d.vec3f(0.299, 0.587, 0.114));
+        c = c * (1 + u.breath * std.smoothstep(0.05, 0.45, lum));
+      }
+      return d.vec4f(c, 1);
     }),
     targets: { format: presentationFormat },
   });
@@ -1406,6 +1481,7 @@ export function createRenderer(
   // over the resolved frame (depth-tested against the scene), then blurred by the DOF.
 
   const MOTES = 260;
+  const PUFFS = 36; // dust shaken off the desk (28) and specks lifted off the brass (8) when it is struck
   // hdrTexture: the resolved frame plus light shafts. dofTexture: its half-res blur.
   // finalTexture: the finished, tone-mapped frame (screen format), kept for idle frames.
   let hdrTexture = makeTarget(4, 4);
@@ -1415,7 +1491,7 @@ export function createRenderer(
   let downGroup = root.createBindGroup(postLayout, { scene: downTexture });
   let dofTexture = makeTarget(4, 4);
   let dofRender = dofTexture.createView('render');
-  let compositeGroup = root.createBindGroup(compositeLayout, { scene: hdrTexture, dof: dofTexture });
+  let compositeGroup = root.createBindGroup(compositeLayout, { scene: hdrTexture, dof: dofTexture, down: downTexture });
   let hdrGroup = root.createBindGroup(postLayout, { scene: hdrTexture });
   const makeFinal = (width: number, height: number) =>
     root.createTexture({ size: [width, height], format: presentationFormat as 'rgba8unorm' }).$usage('sampled', 'render');
@@ -1477,11 +1553,37 @@ export function createRenderer(
       const h3 = hash11(id * 3.73 + 13.0);
       const h4 = hash11(id * 5.19 + 3.0);
       const t = u.time;
-      const p = d.vec3f(
+      let p = d.vec3f(
         -9 + 18 * h1 + std.sin(t * 0.11 * (0.6 + h4) + id) * 0.9,
         0.2 + 6.2 * h2 + std.sin(t * 0.08 * (0.5 + h1) + id * 1.7) * 0.55,
         -9 + 16 * h3 + std.cos(t * 0.09 * (0.6 + h2) + id * 2.3) * 0.9,
       );
+      let rad = 0.006 + 0.009 * h4 * h4;
+      let life = d.f32(1);
+      let puff = d.f32(0);
+      if (id >= MOTES) {
+        // a strike: dust jumps off the desk round the base, and a few specks lift off the brass
+        puff = 1;
+        const kk = id - MOTES;
+        const g1 = hash11(kk * 1.91 + 3.0);
+        const g2 = hash11(kk * 4.7 + 1.0);
+        const g3 = hash11(kk * 7.3 + 5.0);
+        const age = std.max(u.strike - 0.02 - g3 * 0.05, 0);
+        const ang = g1 * 6.2831853;
+        if (kk < 28) {
+          const out = 1.22 + 0.12 * g2 + (0.5 + 1.1 * g3) * (1 - std.exp(-age * 2.4));
+          const up = 0.03 + (0.15 + 0.45 * g2) * (1 - std.exp(-age * 1.4));
+          p = d.vec3f(std.cos(ang) * out, up, std.sin(ang) * out);
+          rad = 0.05 + 0.07 * (1 - std.exp(-age * 1.2)); // puffs swell as they thin out
+          life = std.smoothstep(0.0, 0.06, age) * (1 - std.smoothstep(0.3, 1.5 + g3, age));
+        } else {
+          const out = 0.62 + 0.18 * g2 + 0.12 * (1 - std.exp(-age * 0.8));
+          const up = 0.75 + 0.7 * g3 + 0.55 * (1 - std.exp(-age * 0.9));
+          p = d.vec3f(std.cos(ang) * out, up, std.sin(ang) * out);
+          rad = 0.012;
+          life = std.smoothstep(0.0, 0.05, age) * (1 - std.smoothstep(0.8, 2.6, age));
+        }
+      }
       const v = p - u.camPos;
       const z = std.dot(v, u.camFwd);
       const aspect = u.res.x / u.res.y;
@@ -1493,7 +1595,6 @@ export function createRenderer(
       // size: never below ~0.9px so tiny far motes don't flicker; dim them by the lost area.
       // They are drawn after the depth-of-field pass, so each carries its own defocus: out of
       // focus it grows and spreads its light over the larger disc.
-      const rad = 0.006 + 0.009 * h4 * h4;
       const radPx = (rad / (zc * u.tanHalf)) * 0.5 * u.res.y;
       const baseR = std.max(radPx, 0.9);
       const blurPx = cocOf(std.length(v), u.focus, u.cocScale) * 0.7;
@@ -1514,7 +1615,8 @@ export function createRenderer(
       const main = spotLight(p);
       const beam = spot2Cone(p);
       const twinkle = 0.55 + 0.45 * std.sin(t * (0.7 + 1.6 * h3) + id * 5.0);
-      const bright = (main * 0.55 + beam * 1.3) * twinkle * dim;
+      const gain = std.select(d.f32(1), d.f32(1.3), puff > 0.5);
+      const bright = (main * 0.55 + beam * 1.3) * std.select(twinkle, d.f32(1), puff > 0.5) * dim * life * gain;
       const warmAmt = beam / std.max(main * 0.55 + beam, 0.0001);
       const tint = BULB;
       const visible = std.select(d.f32(0), d.f32(1), z > 0.6);
@@ -1565,7 +1667,7 @@ export function createRenderer(
     dofTexture.destroy();
     dofTexture = makeTarget(Math.max(2, Math.ceil(width / 2)), Math.max(2, Math.ceil(height / 2)));
     dofRender = dofTexture.createView('render');
-    compositeGroup = root.createBindGroup(compositeLayout, { scene: hdrTexture, dof: dofTexture });
+    compositeGroup = root.createBindGroup(compositeLayout, { scene: hdrTexture, dof: dofTexture, down: downTexture });
     finalTexture.destroy();
     finalTexture = makeFinal(width, height);
     finalRender = finalTexture.createView('render');
@@ -1643,7 +1745,7 @@ export function createRenderer(
         .with(encoder)
         .with(sceneGroup)
         .withColorAttachment({ view: context, loadOp: 'load' })
-        .draw(6, motes ? MOTES : 0);
+        .draw(6, motes ? MOTES + PUFFS : 0);
     },
   };
 }
