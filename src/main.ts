@@ -3,16 +3,8 @@ import { BellAudio } from './audio';
 import { DIGITS, FlipCounter } from './counter';
 import { Room } from './room';
 import { makeBrassBump } from './bump';
-import {
-  COUNTER_WIDTH,
-  CTR,
-  GLYPH_CELL_W,
-  GLYPH_COLS,
-  GLYPH_ROWS,
-  SLOT_COUNT,
-  createRenderer,
-  renderOptions,
-} from './scene';
+import { COUNTER_WIDTH, CTR, GLYPHS, GLYPH_CELL_W, GLYPH_COLS, GLYPH_ROWS, digitX, flippingXs, slotStates } from './layout';
+import { createRenderer, renderOptions } from './scene';
 
 const canvas = document.getElementById('stage') as HTMLCanvasElement;
 const countLabel = document.getElementById('count')!;
@@ -40,11 +32,10 @@ async function makeGlyphAtlas(): Promise<ImageBitmap> {
   } catch {
     /* use whatever is there */
   }
-  const glyphs = '0123456789,';
-  for (let i = 0; i < glyphs.length; i++) {
+  for (let i = 0; i < GLYPHS.length; i++) {
     const col = i % GLYPH_COLS;
     const row = Math.floor(i / GLYPH_COLS);
-    g.fillText(glyphs[i], col * cw + cw / 2, row * ch + ch * 0.8125);
+    g.fillText(GLYPHS[i], col * cw + cw / 2, row * ch + ch * 0.8125);
   }
   return createImageBitmap(c);
 }
@@ -450,12 +441,6 @@ async function boot() {
 
   let last = performance.now() / 1000;
   let aimX = 5;
-  const GROUP = 3 * CTR.pitch + CTR.commaPitch;
-  const digitX = (i: number) => {
-    const g = Math.floor(i / 3);
-    const k = i % 3;
-    return -COUNTER_WIDTH / 2 + g * GROUP + (k + 0.5) * CTR.pitch;
-  };
   let hqPending = false;
   let framesRun = 0;
   let slowFrames = 0;
@@ -614,15 +599,9 @@ async function boot() {
     // second lamp: behind and just right of the viewer, following the digits that are flipping
     {
       const sh = fit(canvasW / canvasH).shift;
-      let sum = 0;
-      let cnt = 0;
-      for (let i = 0; i < DIGITS; i++) {
-        const [o, nn] = counter.state(i);
-        if (o !== nn) {
-          sum += digitX(i) - sh;
-          cnt++;
-        }
-      }
+      const xs = flippingXs((i) => counter.state(i));
+      const cnt = xs.length;
+      const sum = xs.reduce((acc, x) => acc + (x - sh), 0);
       if (cnt) {
         const k = 1 - Math.exp(-6 * dt);
         aimX += (sum / cnt - aimX) * k;
@@ -653,13 +632,7 @@ async function boot() {
     const cocFar = (BLUR * counterDist) / span;
     const cocNear = (BLUR * bellDist) / span;
 
-    const slots = Array.from({ length: SLOT_COUNT }, (_, s) => {
-      const g = Math.floor(s / 4);
-      const kk = s - g * 4;
-      if (kk === 3) return d.vec4f(10, 10, 0, 0);
-      const [o, n, th] = counter.state(g * 3 + kk);
-      return d.vec4f(o, n, th, 0);
-    });
+    const slots = slotStates((i) => counter.state(i)).map(([o, n, th]) => d.vec4f(o, n, th, 0));
 
     r.frame.write({
       res: d.vec2f(sceneW, sceneH),

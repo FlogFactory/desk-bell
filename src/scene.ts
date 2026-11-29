@@ -1,28 +1,12 @@
 import tgpu, { common, d, std } from 'typegpu';
 import { BUMP_TILE } from './bump';
+import { COUNTER_WIDTH, CTR, GLYPH_CELL_W, GLYPH_COLS, GLYPH_ROWS, GROUP, SLOT_COUNT } from './layout';
 
 /* -------------------------------------------------------------------------- */
-/*  Scene constants (world units: the bell base has a radius of ~1.1)          */
+/*  Scene constants                                                            */
 /* -------------------------------------------------------------------------- */
 
-export const CTR = {
-  z: -8.0, // counter plane
-  y: 1.153, // counter centre height: the board stands directly on the floor
-  cardW: 1.34,
-  cardWComma: 0.46,
-  cardH: 2.3,
-  pitch: 1.46,
-  commaPitch: 0.62,
-  depth: 0.2,
-  flap: 0.03,
-};
-const GROUP = 3 * CTR.pitch + CTR.commaPitch;
-export const COUNTER_WIDTH = 9 * CTR.pitch + 2 * CTR.commaPitch;
 const HALF_W = COUNTER_WIDTH / 2;
-export const SLOT_COUNT = 11;
-
-export const GLYPH_CELL_W = 512;
-
 
 // Caustics: baked once at start-up. Photons from the lamp bounce off the resting brass onto a floor grid.
 const CAU_N = 512; // grid resolution
@@ -30,9 +14,6 @@ const CAU_R = 5.0; // grid covers [-R, R] on the floor around the bell
 const CAU_FIX = 256; // fixed-point scale for atomic accumulation
 const CAU_PLANE_Y = 3.0;
 const CAU_EMIT = 1.7; // half-size of the emitting square above the bell
-
-export const GLYPH_COLS = 6;
-export const GLYPH_ROWS = 2;
 
 /* -------------------------------------------------------------------------- */
 /*  Uniforms and resources                                                     */
@@ -561,9 +542,9 @@ export function createRenderer(
 
   const glyph = (digit: number, uv: d.v2f, lod: number) => {
     'use gpu';
-    const row = std.floor(digit / 6);
-    const colI = digit - 6 * row;
-    const cell = (d.vec2f(colI, row) + std.clamp(uv, d.vec2f(0.001), d.vec2f(0.999))) / d.vec2f(6, 2);
+    const row = std.floor(digit / GLYPH_COLS);
+    const colI = digit - GLYPH_COLS * row;
+    const cell = (d.vec2f(colI, row) + std.clamp(uv, d.vec2f(0.001), d.vec2f(0.999))) / d.vec2f(GLYPH_COLS, GLYPH_ROWS);
     const inside = std.step(0, uv.x) * std.step(uv.x, 1) * std.step(0, uv.y) * std.step(uv.y, 1);
     return std.textureSampleLevel(glyphView.$, glyphSampler.$, cell, lod).x * inside;
   };
