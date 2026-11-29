@@ -230,7 +230,12 @@ async function boot() {
     return { f, rgt, up };
   }
 
+  // Past 16:9 the extra width is only extra room: keep the 16:9 framing (same distance, same
+  // vertical view) so the bell never swells to fill an ultrawide window, and the sides show more studio.
+  const WIDE_MAX = 16 / 9;
+
   function fit(aspect: number) {
+    if (aspect > WIDE_MAX) return fit(WIDE_MAX);
     const key = Math.round(aspect * 200);
     const hit = fitCache.get(key);
     if (hit) return hit;
@@ -274,7 +279,7 @@ async function boot() {
         oy = Math.min(12, Math.max(0, oy + ((m.minY + m.maxY) / 2) * m.zavg * 0.45));
       }
       const m = measure(oy, D);
-      if (m.maxX <= tanHalf * aspect * 0.97 && (m.maxY - m.minY) / 2 <= tanHalf * 0.9) break;
+      if (m.maxX <= tanHalf * aspect * 0.97 && (m.maxY - m.minY) / 2 <= tanHalf * (stack ? 0.9 : 0.7)) break;
     }
     const finalPos = [0, oy + DIR[1] * D, aimZ + DIR[2] * D];
     // phone: slide the counter left just enough that its last (changing) digits stay in view
@@ -705,7 +710,7 @@ async function boot() {
       cocFar,
       cocNear,
       bgAmb: 0.0002 + (0.0063 - 0.0002) * ease, // ~2% grey at rest, ~10% while the bell rings
-      aaSamples: settling ? (mobile ? 12 : 24) : mobile ? 3 : 5,
+      aaSamples: settling ? (mobile ? 12 : 24) : 3,
       spotIn: 0.27, // ~90% sharp: a hair of feather at the rim
       spotOut: 0.33,
       spot2Pos: d.vec3f(lamp[0], lamp[1], lamp[2]),

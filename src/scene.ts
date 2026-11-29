@@ -404,6 +404,23 @@ export function createRenderer(
     return r * r * (3 - 2 * r);
   };
 
+  /** the floor shadow: very soft, so a short trace with generous steps is plenty */
+  const shadowBellSoft = (ro: d.v3f, rd: d.v3f) => {
+    'use gpu';
+    let res = d.f32(1);
+    let t = d.f32(0.05);
+    for (let i = 0; i < 12; i++) {
+      const h = mapBell(ro + rd * t).x;
+      res = std.min(res, (2.5 * h) / t);
+      t += std.clamp(h, 0.06, 0.9);
+      if (res < 0.002 || t > 4.5) {
+        break;
+      }
+    }
+    const r = std.clamp(res, 0, 1);
+    return r * r * (3 - 2 * r);
+  };
+
   const shadowCounter = (ro: d.v3f, rd: d.v3f, k: number) => {
     'use gpu';
     let res = d.f32(1);
@@ -681,12 +698,17 @@ export function createRenderer(
       rough = 0.03;
     }
 
+    // crevices tarnish, raised edges stay bright
+    const crev = std.clamp((1 - ao) * 1.7 + 0.12 * patina, 0, 0.85);
+    const tarn = d.vec3f(1) + (d.vec3f(0.42, 0.36, 0.22) - d.vec3f(1)) * crev;
+    const wear = 1 + 0.1 * std.smoothstep(0.82, 1.0, ao);
+
     const r = std.reflect(rd, n);
     const nv = std.clamp(std.dot(n, v), 0, 1);
     const fres = f0 + (d.vec3f(1, 0.9, 0.7) - f0) * std.pow(1 - nv, 6) * 0.6;
     const env = reflectedRadiance(p, r, rough);
     const occl = 0.35 + 0.65 * ao;
-    let col = env * fres * tint * occl;
+    let col = env * fres * tint * occl * tarn * wear;
     // warm bounce from the brass itself keeps shadowed flutes from going black
     col += d.vec3f(0.16, 0.09, 0.03) * (0.5 + 0.5 * n.y) * ao * tint;
     const ab = u.bgAmb;
@@ -825,15 +847,65 @@ export function createRenderer(
     return col * (d.vec3f(AMB_COUNTER) + BULB * (litMain + litBulb)) + backlight;
   };
 
+  /** A soft, glossy reflection of the bell in the varnished desk: rgb plus coverage. */
+  const deskReflection = (p: d.v3f, r: d.v3f) => {
+    'use gpu';
+    const u = frame.$;
+    let best = d.f32(1);
+    let tBest = d.f32(0.04);
+    const bc = p - d.vec3f(0, 0.72, 0);
+    const bq = std.dot(bc, r);
+    const bdisc = bq * bq - (std.dot(bc, bc) - 1.7 * 1.7);
+    if (bdisc > 0 && bq < 0) {
+      const sq = std.sqrt(bdisc);
+      let t = std.max(-bq - sq, 0.04);
+      const tEnd = -bq + sq;
+      for (let i = 0; i < 30; i++) {
+        if (t > tEnd) {
+          break;
+        }
+        const h = bellMap(p + r * t, u.press, u.tilt, u.lift, d.f32(0)).x;
+        const ratio = h / (t * 0.8);
+        if (ratio < best) {
+          best = ratio;
+          tBest = t;
+        }
+        if (h < 0.004) {
+          best = 0;
+          break;
+        }
+        t += std.max(h * 0.8, 0.01);
+      }
+    }
+    const cov = 1 - std.smoothstep(0.0, 0.28, best);
+    let rgb = d.vec3f(0);
+    if (cov > 0.004) {
+      const pc = p + r * tBest;
+      const n = calcNormalBell(pc, 0.01);
+      const lit = std.min(spotLight(pc), 1);
+      const up = 0.5 + 0.5 * n.y;
+      const rim = std.pow(1 - std.clamp(std.dot(n, std.neg(r)), 0, 1), 2);
+      const base = d.vec3f(0.62, 0.42, 0.18); // brass
+      rgb = base * BULB * (0.05 + lit * (0.25 + 0.75 * up) + 0.5 * rim * lit);
+    }
+    return d.vec4f(rgb, cov);
+  };
+
+  const FLOOR_ALBEDO = 0.733; // #bbb: the desk is light grey, not white
+
   const floorShade = (p: d.v3f) => {
     'use gpu';
     const dr = std.length(p.xz);
     let res = d.f32(1.04);
     if (dr < 3.8) {
-      // The dome's soft shadow and the contact darkening hugging its base, in closed form:
-      // the lamp is nearly overhead, so the shadow is a soft blob nudged away from the light.
-      const sdist = std.length(p.xz - d.vec2f(0.12, -0.1));
-      const sh = std.smoothstep(1.0, 1.95, sdist);
+      // The dome's soft shadow, traced toward the lamp (a penumbra that widens away from the bell),
+      // plus the contact darkening hugging its base.
+      let sh = d.f32(1);
+      if (dr < 2.6) {
+        const toLamp = std.normalize(d.vec3f(0, LAMP_H, 0) - p);
+        // a big soft lamp: wide penumbra, so the shadow reads as a gentle pool of darkness
+        sh = shadowBellSoft(p + d.vec3f(0, 0.004, 0), toLamp);
+      }
       const ao = 1 - 0.75 * std.exp(-std.max(dr - BASE_R, 0) * 4.5);
       const contact = 1 - 0.38 * std.exp(-std.max(dr - BASE_R, 0) * 4.0);
       res = 0.66 * ao * contact + 0.38 * sh;
@@ -862,7 +934,21 @@ export function createRenderer(
     const edgeDist = std.min(std.min(cuv.x, 1 - cuv.x), std.min(cuv.y, 1 - cuv.y));
     const inGrid = std.smoothstep(0, 0.12, edgeDist); // fade out toward the grid border: no visible square
     // ambient is the same everywhere, exactly the backdrop's level, so the floor melts into the dark
-    return d.vec3f(ab * 1.04 * 0.82) + BULB * (litMain + litBulb) * (res * 0.82 * occl) + BULB * cs * inGrid;
+    const u = frame.$;
+    const vv = p - u.camPos;
+    const view = vv / std.length(vv);
+    let col =
+      d.vec3f(ab * 1.04 * 0.82) + BULB * (litMain + litBulb) * (res * 0.82 * occl) * FLOOR_ALBEDO + BULB * cs * inGrid;
+
+    // a glossy, blurred reflection of the bell, strongest at grazing angles
+    if (dr < 4.5 && litMain > 0.002) {
+      const rr = d.vec3f(view.x, -view.y, view.z);
+      const fres = 0.05 + 0.95 * std.pow(1 - rr.y, 5);
+      const refl = deskReflection(p, rr);
+      const wRef = std.min(fres * 3.2, 0.7) * refl.w * std.min(litMain, 1);
+      col = col * (1 - wRef) + refl.xyz * 2.2 * wRef; // a mirror replaces part of what is under it
+    }
+    return col;
   };
 
   // --------------------------------------------------------------------------
@@ -1180,12 +1266,36 @@ export function createRenderer(
     return std.clamp(std.select(near, far, depth > focus), 0, 14) * scale;
   };
 
-  const postPipeline = root.createRenderPipeline({
+  const compositeLayout = tgpu.bindGroupLayout({
+    scene: { texture: d.texture2d(d.f32) },
+    dof: { texture: d.texture2d(d.f32) },
+  });
+
+  // Pre-filter to half resolution (a 4x4 tent), so the gather averages smooth pixels, not sparkle.
+  const downPipeline = root.createRenderPipeline({
+    vertex: common.fullScreenTriangle,
+    fragment: tgpu.fragmentFn({ in: { uv: d.vec2f }, out: d.vec4f })(({ uv }) => {
+      'use gpu';
+      const o = d.vec2f(1) / frame.$.res;
+      return (
+        (std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv + d.vec2f(o.x, o.y), 0) +
+          std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv + d.vec2f(-o.x, o.y), 0) +
+          std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv + d.vec2f(o.x, -o.y), 0) +
+          std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv + d.vec2f(-o.x, -o.y), 0)) *
+        0.25
+      );
+    }),
+    targets: { format: 'rgba16float' },
+  });
+
+  // The heavy part of the blur: a gather run at HALF resolution (a quarter of the pixels),
+  // which the composite below blends back in wherever a pixel is out of focus.
+  const dofPipeline = root.createRenderPipeline({
     vertex: common.fullScreenTriangle,
     fragment: tgpu.fragmentFn({ in: { uv: d.vec2f }, out: d.vec4f })(({ uv }) => {
       'use gpu';
       const u = frame.$;
-      const texel = d.vec2f(1) / u.res;
+      const texel = d.vec2f(1) / u.res; // offsets are in full-resolution pixels
       const centre = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv, 0);
       const cocC = cocOf(centre.w, u.focus, u.cocScale);
       const maxR = 12 * u.cocScale;
@@ -1231,7 +1341,30 @@ export function createRenderer(
           wsum += w;
         }
       }
-      let c = acc / wsum;
+      return d.vec4f(acc / wsum, 1);
+    }),
+    targets: { format: 'rgba16float' },
+  });
+
+  // full-resolution composite: sharp where in focus, the half-res blur where not; tone map, vignette
+  const postPipeline = root.createRenderPipeline({
+    vertex: common.fullScreenTriangle,
+    fragment: tgpu.fragmentFn({ in: { uv: d.vec2f }, out: d.vec4f })(({ uv }) => {
+      'use gpu';
+      const u = frame.$;
+      const px = uv * u.res;
+      const centre = std.textureSampleLevel(compositeLayout.$.scene, linearSampler.$, uv, 0);
+      // four taps across the half-res blur melt away its per-pixel gather grain
+      const o = d.vec2f(1.5) / u.res;
+      const blurred =
+        (std.textureSampleLevel(compositeLayout.$.dof, linearSampler.$, uv + d.vec2f(o.x, o.y), 0) +
+          std.textureSampleLevel(compositeLayout.$.dof, linearSampler.$, uv + d.vec2f(-o.x, o.y), 0) +
+          std.textureSampleLevel(compositeLayout.$.dof, linearSampler.$, uv + d.vec2f(o.x, -o.y), 0) +
+          std.textureSampleLevel(compositeLayout.$.dof, linearSampler.$, uv + d.vec2f(-o.x, -o.y), 0)) *
+        0.25;
+      const cocC = cocOf(centre.w, u.focus, u.cocScale);
+      const wB = std.smoothstep(0.3, 1.6, cocC);
+      let c = centre.xyz + (blurred.xyz - centre.xyz) * wB;
 
       // soft shoulder so the whites land exactly on paper-white, not clipped
       const over = std.max(c - 0.82, d.vec3f(0));
@@ -1257,14 +1390,38 @@ export function createRenderer(
     targets: { format: presentationFormat },
   });
 
+  // the finished frame is kept; idle frames only copy it to the screen and redraw the motes
+  const presentPipeline = root.createRenderPipeline({
+    vertex: common.fullScreenTriangle,
+    fragment: tgpu.fragmentFn({ in: { uv: d.vec2f }, out: d.vec4f })(({ uv }) => {
+      'use gpu';
+      return std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv, 0);
+    }),
+    targets: { format: presentationFormat },
+  });
+
   // --------------------------------------------------------------------------
-  // dust motes: drifting specks that only show where the lamps reach. Drawn additively
-  // over the resolved frame (depth-tested against the scene), then blurred by the DOF.
+  // dust motes: drifting specks that only show where the lamps reach. Drawn after the
+  // composite, straight onto the screen (depth-tested against the scene), each with its own defocus.
 
   const MOTES = 260;
-  let moteTexture = makeTarget(4, 4);
-  let moteGroup = root.createBindGroup(postLayout, { scene: moteTexture });
-  let moteRender = moteTexture.createView('render');
+  // hdrTexture: the resolved frame plus light shafts. dofTexture: its half-res blur.
+  // finalTexture: the finished, tone-mapped frame (screen format), kept for idle frames.
+  let hdrTexture = makeTarget(4, 4);
+  let hdrRender = hdrTexture.createView('render');
+  let downTexture = makeTarget(4, 4);
+  let downRender = downTexture.createView('render');
+  let downGroup = root.createBindGroup(postLayout, { scene: downTexture });
+  let dofTexture = makeTarget(4, 4);
+  let dofRender = dofTexture.createView('render');
+  let compositeGroup = root.createBindGroup(compositeLayout, { scene: hdrTexture, dof: dofTexture });
+  let hdrGroup = root.createBindGroup(postLayout, { scene: hdrTexture });
+  // The cast only satisfies typegpu's literal format type; the texture really is presentationFormat.
+  const makeFinal = (width: number, height: number) =>
+    root.createTexture({ size: [width, height], format: presentationFormat as 'rgba8unorm' }).$usage('sampled', 'render');
+  let finalTexture = makeFinal(4, 4);
+  let finalRender = finalTexture.createView('render');
+  let finalGroup = root.createBindGroup(postLayout, { scene: finalTexture });
 
   // The light shafts are smooth, so they are marched at half resolution against the
   // scene depth, then added back in the blit with a bilinear upsample.
@@ -1333,15 +1490,19 @@ export function createRenderer(
       const zc = std.max(z, 0.5);
       const ndc = d.vec2f(x / (zc * u.tanHalf * aspect), y / (zc * u.tanHalf));
 
-      // size: never below ~0.9px so tiny far motes don't flicker; dim them by the lost area
+      // size: never below ~0.9px so tiny far motes don't flicker; dim them by the lost area.
+      // They are drawn after the depth-of-field pass, so each carries its own defocus: out of
+      // focus it grows and spreads its light over the larger disc.
       const rad = 0.006 + 0.009 * h4 * h4;
-      let ry = rad / (zc * u.tanHalf);
-      const radPx = ry * 0.5 * u.res.y;
-      let dim = d.f32(1);
+      const radPx = (rad / (zc * u.tanHalf)) * 0.5 * u.res.y;
+      const baseR = std.max(radPx, 0.9);
+      const blurPx = cocOf(std.length(v), u.focus, u.cocScale) * 0.7;
+      const sizePx = std.sqrt(baseR * baseR + blurPx * blurPx);
+      let dim = (baseR / sizePx) * (baseR / sizePx);
       if (radPx < 0.9) {
-        dim = (radPx / 0.9) * (radPx / 0.9);
-        ry = 0.9 / (0.5 * u.res.y);
+        dim = dim * (radPx / 0.9) * (radPx / 0.9);
       }
+      const ry = sizePx / (0.5 * u.res.y);
       const rx = ry / aspect;
 
       const k = d.f32(vi);
@@ -1357,25 +1518,30 @@ export function createRenderer(
       const warmAmt = beam / std.max(main * 0.55 + beam, 0.0001);
       const tint = BULB;
       const visible = std.select(d.f32(0), d.f32(1), z > 0.6);
+      const clip = ndc + corner * d.vec2f(rx, ry);
       return {
-        $position: d.vec4f(ndc + corner * d.vec2f(rx, ry), 0.5, 1),
+        $position: d.vec4f(clip, 0.5, 1),
         quad: corner,
         glow: tint * bright * visible,
         dist: std.length(v),
+        // where this fragment sits on screen, as a 0..1 uv (the screen is not the scene's size)
+        suv: d.vec2f(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5),
       };
     },
-    fragment: ({ quad, glow, dist, $position }) => {
+    fragment: ({ quad, glow, dist, suv }) => {
       'use gpu';
       const u = frame.$;
-      const scene = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, $position.xy / u.res, 0);
+      const scene = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, suv, 0);
       const r2 = std.dot(quad, quad);
       const fall = std.exp(-r2 * 4.0) * std.step(r2, 1.0) * std.select(d.f32(0), d.f32(1), dist < scene.w);
-      return d.vec4f(glow * fall, 0);
+      // the frame is already tone-mapped: encode the speck for the screen and screen-blend it on
+      const lin = std.clamp(glow * fall * u.fade, d.vec3f(0), d.vec3f(1));
+      return d.vec4f(std.pow(lin, d.vec3f(1 / 2.2)), 0);
     },
     targets: {
-      format: 'rgba16float',
+      format: presentationFormat,
       blend: {
-        color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+        color: { srcFactor: 'one', dstFactor: 'one-minus-src', operation: 'add' },
         alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
       },
     },
@@ -1391,10 +1557,22 @@ export function createRenderer(
     beamTexture.destroy();
     beamTexture = makeTarget(Math.max(2, Math.ceil(width / 2)), Math.max(2, Math.ceil(height / 2)));
     beamRender = beamTexture.createView('render');
-    moteTexture.destroy();
-    moteTexture = makeTarget(width, height);
-    moteGroup = root.createBindGroup(postLayout, { scene: moteTexture });
-    moteRender = moteTexture.createView('render');
+    hdrTexture.destroy();
+    hdrTexture = makeTarget(width, height);
+    hdrRender = hdrTexture.createView('render');
+    hdrGroup = root.createBindGroup(postLayout, { scene: hdrTexture });
+    downTexture.destroy();
+    downTexture = makeTarget(Math.max(2, Math.ceil(width / 2)), Math.max(2, Math.ceil(height / 2)));
+    downRender = downTexture.createView('render');
+    downGroup = root.createBindGroup(postLayout, { scene: downTexture });
+    dofTexture.destroy();
+    dofTexture = makeTarget(Math.max(2, Math.ceil(width / 2)), Math.max(2, Math.ceil(height / 2)));
+    dofRender = dofTexture.createView('render');
+    compositeGroup = root.createBindGroup(compositeLayout, { scene: hdrTexture, dof: dofTexture });
+    finalTexture.destroy();
+    finalTexture = makeFinal(width, height);
+    finalRender = finalTexture.createView('render');
+    finalGroup = root.createBindGroup(postLayout, { scene: finalTexture });
     sceneGroup = root.createBindGroup(postLayout, { scene: sceneTexture });
     resolvedGroup = root.createBindGroup(postLayout, { scene: resolvedTexture });
     blitGroup = root.createBindGroup(blitLayout, { scene: resolvedTexture, beam: beamTexture });
@@ -1403,7 +1581,7 @@ export function createRenderer(
   }
 
   // dev-only GPU timing: one shared timestamp query set, a begin/end pair per pass
-  const PASS_NAMES = ['scene', 'resolve', 'beam', 'blit', 'mote', 'post'] as const;
+  const PASS_NAMES = ['scene', 'resolve', 'beam', 'blit', 'down', 'dof', 'post', 'present', 'mote'] as const;
   const querySet =
     import.meta.env.DEV && root.enabledFeatures.has('timestamp-query')
       ? root.createQuerySet('timestamp', 2 * PASS_NAMES.length)
@@ -1419,7 +1597,7 @@ export function createRenderer(
       if (!querySet || !querySet.available) return null;
       querySet.resolve();
       const ts = (await querySet.read()) as bigint[];
-      const first = scene ? 0 : 3; // idle frames start at the blit
+      const first = scene ? 0 : 7; // idle frames start at the present copy
       // Apple GPUs report begin-of-pass stamps loosely, so attribute each pass as the gap
       // between consecutive end stamps (passes run in order); `total` = first begin -> last end
       const out: Record<string, number> = {};
@@ -1441,7 +1619,10 @@ export function createRenderer(
         resolveCausticPipeline.initAsync?.(),
         scenePipeline.initAsync(),
         resolvePipeline.initAsync(),
+        downPipeline.initAsync?.(),
+        dofPipeline.initAsync?.(),
         postPipeline.initAsync(),
+        presentPipeline.initAsync?.(),
         blitPipeline.initAsync?.(),
         beamPipeline.initAsync?.(),
         motePipeline.initAsync?.(),
@@ -1454,14 +1635,18 @@ export function createRenderer(
         timed(scenePipeline, 0).with(encoder).withColorAttachment({ view: sceneRender }).draw(3);
         timed(resolvePipeline, 1).with(encoder).with(sceneGroup).withColorAttachment({ view: resolvedRender }).draw(3);
         timed(beamPipeline, 2).with(encoder).with(sceneGroup).withColorAttachment({ view: beamRender }).draw(3);
+        timed(blitPipeline, 3).with(encoder).with(blitGroup).withColorAttachment({ view: hdrRender }).draw(3);
+        timed(downPipeline, 4).with(encoder).with(hdrGroup).withColorAttachment({ view: downRender }).draw(3);
+        timed(dofPipeline, 5).with(encoder).with(downGroup).withColorAttachment({ view: dofRender }).draw(3);
+        timed(postPipeline, 6).with(encoder).with(compositeGroup).withColorAttachment({ view: finalRender }).draw(3);
       }
-      timed(blitPipeline, 3).with(encoder).with(blitGroup).withColorAttachment({ view: moteRender }).draw(3);
-      timed(motePipeline, 4)
+      // every frame: show the finished image, then drift the dust over it
+      timed(presentPipeline, 7).with(encoder).with(finalGroup).withColorAttachment({ view: context }).draw(3);
+      timed(motePipeline, 8)
         .with(encoder)
         .with(sceneGroup)
-        .withColorAttachment({ view: moteRender, loadOp: 'load' })
+        .withColorAttachment({ view: context, loadOp: 'load' })
         .draw(6, MOTES);
-      timed(postPipeline, 5).with(encoder).with(moteGroup).withColorAttachment({ view: context }).draw(3);
     },
   };
 }
