@@ -5,6 +5,9 @@ split-flap counter behind it ticks up. The count is shared: one global Durable O
 Cloudflare holds it and fans it out over hibernatable WebSockets, so every visitor sees
 and hears everyone else's rings. Live at https://desk-bell.firedyoung.workers.dev/.
 
+`CONTEXT.md` is the glossary: Ring, Room, Visitor, Count, Pending ring. Read it before
+naming anything, and use its words — the code already does.
+
 ## Commands
 
 Node 22 (the version CI pins) and npm; `package-lock.json` is committed.
@@ -12,7 +15,8 @@ Node 22 (the version CI pins) and npm; `package-lock.json` is committed.
 - `npm install` — dependencies (first time only).
 - `npm run dev` — Vite dev server with the Worker and its Durable Object running locally;
   open the printed URL in a WebGPU browser.
-- `npm test` — the Vitest suite; `test/worker.test.ts` runs inside workerd.
+- `npm test` — the Vitest suite. It runs inside workerd through
+  `@cloudflare/vitest-plugin`, configured from `wrangler.jsonc`.
 - `npm run typecheck` — `tsc --noEmit` over `src`, `test` and the Vite configs.
 - `npm run build` — production build.
 - `npm run deploy` — build and deploy to Cloudflare with the `cf` CLI; needs Cloudflare
@@ -27,7 +31,8 @@ commands — there is no lint or format script.
 - `index.html` — the only page: the `<canvas id="stage">`, a hidden `#count` live region
   for screen readers, and the no-WebGPU message. All styling is inline.
 - `src/main.ts` — browser boot: the WebGPU guard, `tgpu.init`, the digits' glyph atlas,
-  mobile detection, the camera rig, input and the dev-only `window.__bell` hooks.
+  mobile detection, the camera rig, input, the `Room` connection and the dev-only
+  `window.__bell` hooks.
 - `src/scene.ts` — the whole renderer in TypeGPU: uniforms, SDF geometry, the split-flap
   digits, the brass surface, caustics and post. Exports the counter's geometry constants,
   `renderOptions(mobile)` and `createRenderer(...)`.
@@ -35,14 +40,18 @@ commands — there is no lint or format script.
   timing, carry cascade) and `digitsOf`.
 - `src/audio.ts` — `BellAudio`, the bell synthesised from inharmonic modes, not a sample.
 - `src/bump.ts` — the procedural brass micro-surface, baked once into a tileable normal map.
-- `src/net.ts` — `Net`, the browser's link to the worker: `GET /api/count`, then `/ws`,
-  with reconnect backoff.
+- `src/room.ts` — `Room` and `Tally`, the visitor's side of the Room: the socket (or HTTP
+  fallback), the count to show (heard count plus our own pending rings), and the reconnect
+  backoff.
+- `src/protocol.ts` — the `RING` / `FROM_HTTP` / `RoomMessage` contract the browser and the
+  worker share. Change a message shape here, once.
 - `src/worker.ts` — the Worker and the `BellCounter` Durable Object. Answers
   `GET /api/count`, `POST /api/ring` and `GET /ws`; owns the count and the rate limits
   (`CLIENT_RINGS_PER_SEC`, `ROOM_RINGS_PER_SEC`).
 - `src/limiter.ts` — `RateLimiter` (sliding window) and `clientKey` (IPv4 as-is, IPv6 by /64).
-- `test/` — Vitest: `worker.test.ts` (through `exports.default.fetch`), `limiter.test.ts`,
-  `scene.test.ts`.
+- `test/` — Vitest, five files: `worker.test.ts` (the worker through
+  `exports.default.fetch`), `room.test.ts` (`Tally`), `counter.test.ts` (`FlipCounter`),
+  `limiter.test.ts`, `scene.test.ts`.
 - `cloudflare.config.ts` and `wrangler.jsonc` — the worker's config, read by different
   tools (`cf` for `npm run deploy`; `@cloudflare/vitest-plugin` and editors for the other).
   Keep them in step: name, entrypoint, compatibility date, the `BELL` binding, the sqlite
@@ -78,22 +87,23 @@ command to run.
   framework and no UI library: `typegpu` is the only runtime dependency.
 - GPU code lives in arrow functions marked `'use gpu'`; CPU-side helpers are ordinary
   functions. Keep kernels beside the pass that uses them, the way `src/scene.ts` is laid
-  out, with `/* ---- section ---- */` banners between areas.
+  out, with dashed-rule banners (`/* ---- */`) between areas.
 - Tunables are exported `const`s at the top of the module, with the unit in the doc
   comment (`CLIENT_RINGS_PER_SEC`, `ROOM_RINGS_PER_SEC`, `CTR`, `SLOT_COUNT`, …). Change
   them there, not inline.
-- `src/worker.ts` must stay free of browser APIs: it imports only `cloudflare:workers`
-  and `./limiter`. Never import `main.ts`, `scene.ts`, `audio.ts`, `bump.ts` or `net.ts`
-  from worker code.
+- `src/worker.ts` must stay free of browser APIs: it imports `cloudflare:workers`,
+  `./limiter` and `./protocol`. Never import `main.ts`, `scene.ts`, `audio.ts`, `bump.ts`
+  or `room.ts` from worker code.
 - Shared state belongs to the Durable Object; per-browser state (springs, hover, camera)
   stays in `main.ts`. Rate limits are enforced in the Durable Object via `src/limiter.ts`,
   never in the client alone.
 - Match the file you are editing: 2-space indent, single quotes, semicolons, `/** */`
   docs on files and exported APIs.
-- Add or adjust a Vitest test for behaviour you change: `test/limiter.test.ts` and
-  `test/scene.test.ts` for pure logic, `test/worker.test.ts` for anything the worker
-  answers. GPU output has no automated test — say how you checked it (a headless Chromium
-  boot at minimum; a real browser for anything about how it looks).
+- Add or adjust a Vitest test for behaviour you change: `test/room.test.ts` and
+  `test/counter.test.ts` for the client's own logic, `test/limiter.test.ts` and
+  `test/scene.test.ts` for the small pure pieces, `test/worker.test.ts` for anything the
+  worker answers. GPU output has no automated test — say how you checked it (a headless
+  Chromium boot at minimum; a real browser for anything about how it looks).
 - Dev-only affordances stay behind `import.meta.env.DEV` (e.g. `window.__bell.prof`,
   `replayIntro`, `info`).
 
