@@ -54,3 +54,13 @@ export function flippingXs(digit: (i: number) => SlotState): number[] {
   }
   return xs;
 }
+
+/** The bell as the camera and the pointer see it; keep in step with its geometry in scene.ts. */
+export const BELL = {
+  silhouetteR: 1.32, // half width of the silhouette
+  top: 1.6,
+  front: 0.85, // how far its front edge comes towards the viewer
+  phoneHalfW: 1.17, // half width that fills its share of a phone screen
+  midY: 0.75, // what the camera orbits and focuses on
+  hitY: 0.72, // centre of the ellipsoid a tap must land in
+};
