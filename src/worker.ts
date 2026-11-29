@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { RateLimiter, clientKey } from './limiter';
+import { FROM_HTTP, RING, type RoomMessage } from './protocol';
 
 /** Rings per second one visitor (by IPv4 address or IPv6 /64, across WebSocket and HTTP) may add. */
 export const CLIENT_RINGS_PER_SEC = 14;
@@ -37,13 +38,13 @@ export class BellCounter extends DurableObject<Env> {
       // every visitor in the room gets a session id; others use it to place their ding in space
       const id = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
       pair[1].serializeAttachment({ id, ip } satisfies Attachment);
-      pair[1].send(JSON.stringify({ c: this.count, id }));
+      pair[1].send(JSON.stringify({ c: this.count, id } satisfies RoomMessage));
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
 
     const headers = { 'Cache-Control': 'no-store' };
     if (url.pathname === '/api/ring' && request.method === 'POST') {
-      const ok = this.tryRing(ip, 'http');
+      const ok = this.tryRing(ip, FROM_HTTP);
       return Response.json({ c: this.count }, { status: ok ? 200 : 429, headers });
     }
     if (url.pathname === '/api/count' && request.method === 'GET') {
@@ -53,9 +54,9 @@ export class BellCounter extends DurableObject<Env> {
   }
 
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
-    if (message !== 'r') return;
+    if (message !== RING) return;
     const att = ws.deserializeAttachment() as Attachment;
-    if (!this.tryRing(att.ip, att.id)) ws.send(JSON.stringify({ c: this.count }));
+    if (!this.tryRing(att.ip, att.id)) ws.send(JSON.stringify({ c: this.count } satisfies RoomMessage));
   }
 
   private tryRing(ip: string, from: string): boolean {
@@ -71,7 +72,7 @@ export class BellCounter extends DurableObject<Env> {
   private increment(from: string): void {
     this.count += 1;
     this.ctx.storage.put('count', this.count);
-    const msg = JSON.stringify({ c: this.count, from });
+    const msg = JSON.stringify({ c: this.count, from } satisfies RoomMessage);
     for (const ws of this.ctx.getWebSockets()) {
       try {
         ws.send(msg);
