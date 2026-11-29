@@ -1,28 +1,13 @@
 import tgpu, { common, d, std } from 'typegpu';
 import { BUMP_TILE } from './bump';
+import { COUNTER_WIDTH, CTR, GLYPH_CELL_W, GLYPH_COLS, GLYPH_ROWS, GROUP, SLOT_COUNT } from './layout';
+import { SPOT_IN, SPOT_OUT, look, type Moment } from './look';
 
 /* -------------------------------------------------------------------------- */
-/*  Scene constants (world units: the bell base has a radius of ~1.1)          */
+/*  Scene constants                                                            */
 /* -------------------------------------------------------------------------- */
 
-export const CTR = {
-  z: -8.0, // counter plane
-  y: 1.153, // counter centre height: the board stands directly on the floor
-  cardW: 1.34,
-  cardWComma: 0.46,
-  cardH: 2.3,
-  pitch: 1.46,
-  commaPitch: 0.62,
-  depth: 0.2,
-  flap: 0.03,
-};
-const GROUP = 3 * CTR.pitch + CTR.commaPitch;
-export const COUNTER_WIDTH = 9 * CTR.pitch + 2 * CTR.commaPitch;
 const HALF_W = COUNTER_WIDTH / 2;
-export const SLOT_COUNT = 11;
-
-export const GLYPH_CELL_W = 512;
-
 
 // Caustics: baked once at start-up. Photons from the lamp bounce off the resting brass onto a floor grid.
 const CAU_N = 512; // grid resolution
@@ -31,14 +16,11 @@ const CAU_FIX = 256; // fixed-point scale for atomic accumulation
 const CAU_PLANE_Y = 3.0;
 const CAU_EMIT = 1.7; // half-size of the emitting square above the bell
 
-export const GLYPH_COLS = 6;
-export const GLYPH_ROWS = 2;
-
 /* -------------------------------------------------------------------------- */
 /*  Uniforms and resources                                                     */
 /* -------------------------------------------------------------------------- */
 
-export const Frame = d.struct({
+const Frame = d.struct({
   res: d.vec2f,
   time: d.f32,
   focus: d.f32,
@@ -250,7 +232,7 @@ const bellMap = (p: d.v3f, press: number, tilt: d.v2f, lift: number, fast: numbe
 
 // phones: fewer photons to splat, and no halation pass, so it stays smooth
 export function renderOptions(mobile: boolean) {
-  return { photons: mobile ? 1536 : 3072, halation: !mobile };
+  return { photons: mobile ? 1536 : 3072, halation: !mobile, stillSamples: mobile ? 12 : 24 };
 }
 
 export function createRenderer(
@@ -259,7 +241,7 @@ export function createRenderer(
   presentationFormat: GPUTextureFormat,
   glyphAtlas: ImageBitmap,
   bumpMap: ImageBitmap,
-  opts: { photons: number; halation: boolean },
+  opts: ReturnType<typeof renderOptions>,
 ) {
   const CAU_PH = opts.photons; // photons per side (fewer on phones)
   const frame = root.createUniform(Frame);
@@ -561,9 +543,9 @@ export function createRenderer(
 
   const glyph = (digit: number, uv: d.v2f, lod: number) => {
     'use gpu';
-    const row = std.floor(digit / 6);
-    const colI = digit - 6 * row;
-    const cell = (d.vec2f(colI, row) + std.clamp(uv, d.vec2f(0.001), d.vec2f(0.999))) / d.vec2f(6, 2);
+    const row = std.floor(digit / GLYPH_COLS);
+    const colI = digit - GLYPH_COLS * row;
+    const cell = (d.vec2f(colI, row) + std.clamp(uv, d.vec2f(0.001), d.vec2f(0.999))) / d.vec2f(GLYPH_COLS, GLYPH_ROWS);
     const inside = std.step(0, uv.x) * std.step(uv.x, 1) * std.step(0, uv.y) * std.step(uv.y, 1);
     return std.textureSampleLevel(glyphView.$, glyphSampler.$, cell, lod).x * inside;
   };
@@ -985,7 +967,7 @@ export function createRenderer(
     const nv = std.clamp(std.dot(n, std.neg(rd)), 0, 1);
     const fres = 0.62 + 0.38 * std.pow(1 - nv, 5);
     const tanT = std.length(o.xz) / (LAMP_H - CAU_PLANE_Y);
-    const lampI = 1 - std.smoothstep(0.27, 0.33, tanT); // the resting spot cone
+    const lampI = 1 - std.smoothstep(SPOT_IN, SPOT_OUT, tanT); // the resting spot cone
     const w = fres * lampI * std.sqrt(lampI);
     const idx = d.u32(cu.y) * d.u32(CAU_N) + d.u32(cu.x);
     std.atomicAdd(photonGrid.$[idx], d.u32(w * CAU_FIX));
@@ -1586,9 +1568,108 @@ export function createRenderer(
   const timed = <P extends { withTimestampWrites: (o: { querySet: NonNullable<typeof querySet>; beginningOfPassWriteIndex: number; endOfPassWriteIndex: number }) => P }>(p: P, i: number): P =>
     querySet ? p.withTimestampWrites({ querySet, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 }) : p;
 
+  async function compile() {
+    await Promise.all([
+      clearPipeline.initAsync?.(),
+      splatPipeline.initAsync?.(),
+      resolveCausticPipeline.initAsync?.(),
+      scenePipeline.initAsync(),
+      resolvePipeline.initAsync(),
+      downPipeline.initAsync?.(),
+      dofPipeline.initAsync?.(),
+      postPipeline.initAsync(),
+      presentPipeline.initAsync?.(),
+      blitPipeline.initAsync?.(),
+      beamPipeline.initAsync?.(),
+      motePipeline.initAsync?.(),
+    ]);
+  }
+
+  /** encode and submit the passes; `full` false reuses the last finished image */
+  function redraw(full = true) {
+    const encoder = root.createCommandEncoder();
+    if (full) {
+      timed(scenePipeline, 0).with(encoder).withColorAttachment({ view: sceneRender }).draw(3);
+      timed(resolvePipeline, 1).with(encoder).with(sceneGroup).withColorAttachment({ view: resolvedRender }).draw(3);
+      timed(beamPipeline, 2).with(encoder).with(sceneGroup).withColorAttachment({ view: beamRender }).draw(3);
+      timed(blitPipeline, 3).with(encoder).with(blitGroup).withColorAttachment({ view: hdrRender }).draw(3);
+      timed(downPipeline, 4).with(encoder).with(hdrGroup).withColorAttachment({ view: downRender }).draw(3);
+      timed(dofPipeline, 5).with(encoder).with(downGroup).withColorAttachment({ view: dofRender }).draw(3);
+      timed(postPipeline, 6).with(encoder).with(compositeGroup).withColorAttachment({ view: finalRender }).draw(3);
+    }
+    // every frame: show the finished image, then drift the dust over it
+    timed(presentPipeline, 7).with(encoder).with(finalGroup).withColorAttachment({ view: context }).draw(3);
+    timed(motePipeline, 8)
+      .with(encoder)
+      .with(sceneGroup)
+      .withColorAttachment({ view: context, loadOp: 'load' })
+      .draw(6, MOTES);
+    encoder.submit();
+  }
+
+  let width = 1;
+  let height = 1;
+
   return {
-    frame,
-    resize,
+    /** compile the pipelines and bake the caustics; call once before the first `draw` */
+    async ready() {
+      await compile();
+      bakeCaustics();
+    },
+    /** size, in pixels, of the image the studio is traced at */
+    resize(w: number, h: number) {
+      width = w;
+      height = h;
+      resize(w, h);
+    },
+    draw(m: Moment) {
+      const v = look(m);
+      const { camera: cam, pose } = m;
+      const vec3 = (a: number[]) => d.vec3f(a[0], a[1], a[2]);
+      frame.write({
+        res: d.vec2f(width, height),
+        time: m.time,
+        focus: v.focus,
+        camPos: vec3(cam.pos),
+        tanHalf: cam.tanHalf,
+        camRight: vec3(cam.rgt),
+        press: pose.press,
+        camUp: vec3(cam.up),
+        vib: pose.vib,
+        camFwd: vec3(cam.f),
+        fade: v.fade,
+        tilt: d.vec2f(pose.tilt[0], pose.tilt[1]),
+        lift: pose.lift,
+        phase: pose.phase,
+        cocScale: height / 1080,
+        flipping: m.flipping ? 1 : 0,
+        cshift: m.home.shift,
+        glow: pose.glow,
+        cocFar: v.cocFar,
+        cocNear: v.cocNear,
+        bgAmb: v.bgAmb,
+        aaSamples: m.still ? opts.stillSamples : 3,
+        spotIn: SPOT_IN,
+        spotOut: SPOT_OUT,
+        spot2Pos: vec3(v.spot2Pos),
+        spot2Int: pose.beam,
+        spot2Dir: vec3(v.spot2Dir),
+        spot2Tan: v.spot2Tan,
+        breath: m.breath,
+        slots: m.slots.map(([from, to, angle]) => d.vec4f(from, to, angle, 0)),
+      });
+      redraw();
+    },
+    /** nothing moving: keep the last image; the dust drifts and the lamp keeps breathing */
+    idle(time: number, breath: number) {
+      frame.patch({ time, breath });
+      redraw(false);
+    },
+    /** dev: override shader values and redraw, for benchmarking */
+    tune(values: { aaSamples: number; flipping: number }) {
+      frame.patch(values);
+    },
+    redraw,
     /** dev: per-pass GPU ms of the last submitted frame(s) */
     async timings(scene = true) {
       if (!querySet || !querySet.available) return null;
@@ -1608,42 +1689,6 @@ export function createRenderer(
       });
       out.total = Number(prev - t0) / 1e6;
       return out;
-    },
-    async compile() {
-      await Promise.all([
-        clearPipeline.initAsync?.(),
-        splatPipeline.initAsync?.(),
-        resolveCausticPipeline.initAsync?.(),
-        scenePipeline.initAsync(),
-        resolvePipeline.initAsync(),
-        downPipeline.initAsync?.(),
-        dofPipeline.initAsync?.(),
-        postPipeline.initAsync(),
-        presentPipeline.initAsync?.(),
-        blitPipeline.initAsync?.(),
-        beamPipeline.initAsync?.(),
-        motePipeline.initAsync?.(),
-      ]);
-    },
-    /** `scene` false = idle frame: reuse the last resolved image and only redraw the motes */
-    bakeCaustics,
-    render(encoder: ReturnType<typeof root.createCommandEncoder>, scene = true) {
-      if (scene) {
-        timed(scenePipeline, 0).with(encoder).withColorAttachment({ view: sceneRender }).draw(3);
-        timed(resolvePipeline, 1).with(encoder).with(sceneGroup).withColorAttachment({ view: resolvedRender }).draw(3);
-        timed(beamPipeline, 2).with(encoder).with(sceneGroup).withColorAttachment({ view: beamRender }).draw(3);
-        timed(blitPipeline, 3).with(encoder).with(blitGroup).withColorAttachment({ view: hdrRender }).draw(3);
-        timed(downPipeline, 4).with(encoder).with(hdrGroup).withColorAttachment({ view: downRender }).draw(3);
-        timed(dofPipeline, 5).with(encoder).with(downGroup).withColorAttachment({ view: dofRender }).draw(3);
-        timed(postPipeline, 6).with(encoder).with(compositeGroup).withColorAttachment({ view: finalRender }).draw(3);
-      }
-      // every frame: show the finished image, then drift the dust over it
-      timed(presentPipeline, 7).with(encoder).with(finalGroup).withColorAttachment({ view: context }).draw(3);
-      timed(motePipeline, 8)
-        .with(encoder)
-        .with(sceneGroup)
-        .withColorAttachment({ view: context, loadOp: 'load' })
-        .draw(6, MOTES);
     },
   };
 }

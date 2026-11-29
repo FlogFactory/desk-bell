@@ -1,18 +1,12 @@
-import tgpu, { common, d } from 'typegpu';
+import tgpu, { common } from 'typegpu';
 import { BellAudio } from './audio';
 import { DIGITS, FlipCounter } from './counter';
+import { RingMotion } from './motion';
 import { Room } from './room';
 import { makeBrassBump } from './bump';
-import {
-  COUNTER_WIDTH,
-  CTR,
-  GLYPH_CELL_W,
-  GLYPH_COLS,
-  GLYPH_ROWS,
-  SLOT_COUNT,
-  createRenderer,
-  renderOptions,
-} from './scene';
+import { cameraAt, framing, hitsBell } from './camera';
+import { GLYPHS, GLYPH_CELL_W, GLYPH_COLS, GLYPH_ROWS, digitX, flippingXs, slotStates } from './layout';
+import { createRenderer, renderOptions } from './scene';
 
 const canvas = document.getElementById('stage') as HTMLCanvasElement;
 const countLabel = document.getElementById('count')!;
@@ -40,11 +34,10 @@ async function makeGlyphAtlas(): Promise<ImageBitmap> {
   } catch {
     /* use whatever is there */
   }
-  const glyphs = '0123456789,';
-  for (let i = 0; i < glyphs.length; i++) {
+  for (let i = 0; i < GLYPHS.length; i++) {
     const col = i % GLYPH_COLS;
     const row = Math.floor(i / GLYPH_COLS);
-    g.fillText(glyphs[i], col * cw + cw / 2, row * ch + ch * 0.8125);
+    g.fillText(GLYPHS[i], col * cw + cw / 2, row * ch + ch * 0.8125);
   }
   return createImageBitmap(c);
 }
@@ -95,29 +88,16 @@ async function boot() {
   room.onRemoteRing = (from) => audio.remote(from);
   void room.start();
 
-  // button spring
-  let press = 0;
-  let pressVel = 0;
-  let held = false;
-  let heldSim = 0; // simulated seconds held: a long frame can't make a tap miss
-  let releasePending = false;
-  let rung = false;
   let hovering = false;
+  const motion = new RingMotion({
+    strike: () => {
+      audio.ring();
+      room.ring();
+      dirty = true;
+    },
+    release: () => audio.release(),
+  });
 
-  // dome vibration
-  let vibT = 99;
-  let vibDirX = 1;
-  let vibDirZ = 0;
-  let impact = 0;
-
-  // focus
-  let focusT = 0;
-  let focusHold = 0;
-  let beamT = 0; // the digit lamp: comes up fast, goes out quickly
-  let beamHold = 0;
-  let localRing = false; // the focus only racks for rings made here, not for other visitors'
-  let glowT = 0; // the digits' backlight: up with the ding, gone quickly
-  let glowHold = 0;
   let introT = 0; // seconds into the opening fly-in
   const INTRO = 3.2;
 
@@ -164,212 +144,13 @@ async function boot() {
   applySceneSize();
 
   /* -------------------------------- camera -------------------------------- */
-  // The rig is solved so the whole counter and the whole bell are always inside
-  // the frame, whatever the window's shape: widen the lens for tall windows, then
-  // dolly back until everything fits.
-  const PITCH = Math.atan2(0.3, 1);
-  const DIR = [0, Math.sin(PITCH), Math.cos(PITCH)];
-  const HX = COUNTER_WIDTH / 2 + 0.15;
-  const isPhone = (aspect: number) => aspect < 0.85;
-  const PHONE_BELL_FRACTION = 2 / 3; // share of the screen width the bell fills on a phone
-  // the bell's silhouette and front edge (not its near corners, which would over-constrain a close camera)
-  const bellPts = [
-    [-1.32, 0, 0],
-    [1.32, 0, 0],
-    [0, 1.6, 0],
-    [0, 0, 0.85],
-  ];
-  const ptsFor = (phone: boolean) => {
-    if (!phone) {
-      return [
-        [-HX, CTR.y + CTR.cardH / 2, CTR.z],
-        [HX, CTR.y + CTR.cardH / 2, CTR.z],
-        [-HX, CTR.y - CTR.cardH / 2, CTR.z],
-        [HX, CTR.y - CTR.cardH / 2, CTR.z],
-        ...bellPts,
-      ];
-    }
-    // phone: the bell sets the zoom and fills two thirds of the width; only the counter's
-    // height is framed here (its x position is handled by sliding it left afterwards)
-    const half = 1.17 / PHONE_BELL_FRACTION;
-    return [
-      [0, 0, CTR.z],
-      [0, CTR.cardH, CTR.z],
-      [-half, 0, 0],
-      [half, 0, 0],
-      [0, 1.6, 0],
-      [0, 0, 0.85],
-    ];
-  };
-  const fitCache = new Map<number, { pos: number[]; aim: number[]; tanHalf: number; shift: number }>();
+  const camera = () => cameraAt(canvasW / canvasH, introT / INTRO, { x: spx, y: spy });
 
-  function basis(pos: number[], aim: number[]) {
-    let f = [aim[0] - pos[0], aim[1] - pos[1], aim[2] - pos[2]];
-    const fl = Math.hypot(...f);
-    f = f.map((v) => v / fl);
-    let rgt = [-f[2], 0, f[0]];
-    const rl = Math.hypot(...rgt);
-    rgt = rgt.map((v) => v / rl);
-    const up = [
-      rgt[1] * f[2] - rgt[2] * f[1],
-      rgt[2] * f[0] - rgt[0] * f[2],
-      rgt[0] * f[1] - rgt[1] * f[0],
-    ];
-    return { f, rgt, up };
-  }
-
-  // Past 16:9 the extra width is only extra room: keep the 16:9 framing (same distance, same
-  // vertical view) so the bell never swells to fill an ultrawide window, and the sides show more studio.
-  const WIDE_MAX = 16 / 9;
-
-  function fit(aspect: number) {
-    if (aspect > WIDE_MAX) return fit(WIDE_MAX);
-    const key = Math.round(aspect * 200);
-    const hit = fitCache.get(key);
-    if (hit) return hit;
-    // tall windows: a wider lens and a closer camera, so the bell isn't dwarfed by the counter
-    const phone = isPhone(aspect);
-    const PTS = ptsFor(phone);
-    const tanHalf = phone
-      ? Math.min(0.9, Math.max(0.34, 0.34 * Math.pow(1.78 / aspect, 0.75)))
-      : Math.min(1.2, Math.max(0.34, 0.34 * Math.pow(1.78 / aspect, 0.9)));
-    let oy = phone ? 3 : 1.8;
-    let D = phone ? 2.5 : 5;
-    const aimZ = -1.5;
-    // project every landmark for the current rig; returns the extents in tan-units
-    const measure = (oyNow: number, Dnow: number) => {
-      const aim = [0, oyNow, aimZ];
-      const pos = [0, oyNow + DIR[1] * Dnow, aimZ + DIR[2] * Dnow];
-      const { f, rgt, up } = basis(pos, aim);
-      let maxX = 0;
-      let minY = 1e9;
-      let maxY = -1e9;
-      let zsum = 0;
-      let behind = false;
-      for (const P of PTS) {
-        const v = [P[0] - pos[0], P[1] - pos[1], P[2] - pos[2]];
-        const z = v[0] * f[0] + v[1] * f[1] + v[2] * f[2];
-        if (z < 0.25) behind = true;
-        const x = v[0] * rgt[0] + v[1] * rgt[1] + v[2] * rgt[2];
-        const y = v[0] * up[0] + v[1] * up[1] + v[2] * up[2];
-        maxX = Math.max(maxX, Math.abs(x / z));
-        minY = Math.min(minY, y / z);
-        maxY = Math.max(maxY, y / z);
-        zsum += z;
-      }
-      return { maxX, minY, maxY, zavg: zsum / PTS.length, behind };
-    };
-    // dolly back from close until everything fits; re-centre vertically at each distance
-    for (; D < 90; D *= 1.01) {
-      if (measure(oy, D).behind) continue; // landmarks behind the lens: dolly back first
-      for (let k = 0; k < 14; k++) {
-        const m = measure(oy, D);
-        oy = Math.min(12, Math.max(0, oy + ((m.minY + m.maxY) / 2) * m.zavg * 0.45));
-      }
-      const m = measure(oy, D);
-      if (m.maxX <= tanHalf * aspect * 0.97 && (m.maxY - m.minY) / 2 <= tanHalf * (phone ? 0.9 : 0.7)) break;
-    }
-    const finalPos = [0, oy + DIR[1] * D, aimZ + DIR[2] * D];
-    // phone: slide the counter left just enough that its last (changing) digits stay in view
-    let shift = 0;
-    if (phone) {
-      const bf = basis(finalPos, [0, oy, aimZ]);
-      const v = [HX - finalPos[0], 0 - finalPos[1], CTR.z - finalPos[2]];
-      const zc = v[0] * bf.f[0] + v[1] * bf.f[1] + v[2] * bf.f[2];
-      shift = Math.max(0, HX - 0.9 * tanHalf * aspect * zc);
-    }
-    const out = {
-      pos: finalPos,
-      aim: [0, oy, aimZ],
-      tanHalf,
-      shift,
-    };
-    fitCache.set(key, out);
-    return out;
-  }
-
-  function camera() {
-    const aspect = canvasW / canvasH;
-    const base = fit(aspect);
-    // Orbit the whole rig a few degrees about the bell, so the bell holds still on
-    // screen and only the counter far behind it drifts, a hint of depth.
-    const pivot = [0, 0.75, 0];
-    const yaw = -spx * 0.03;
-    const pitch = spy * 0.014;
-    const orbit = (v: number[]) => {
-      let x = v[0] - pivot[0];
-      let y = v[1] - pivot[1];
-      let z = v[2] - pivot[2];
-      const y1 = y * Math.cos(pitch) - z * Math.sin(pitch);
-      const z1 = y * Math.sin(pitch) + z * Math.cos(pitch);
-      y = y1;
-      z = z1;
-      const x2 = x * Math.cos(yaw) + z * Math.sin(yaw);
-      const z2 = -x * Math.sin(yaw) + z * Math.cos(yaw);
-      x = x2;
-      z = z2;
-      return [pivot[0] + x, pivot[1] + y, pivot[2] + z];
-    };
-    // Opening shot: start far back at desk level and glide in. Each part of the move has its
-    // own curve, so it feels like a hand-flown dolly rather than one mechanical ease:
-    //  - the approach decelerates (fast, then settles),
-    //  - the camera rises late, once it has closed most of the distance,
-    //  - the aim lags a touch behind the body,
-    //  - a little sideways drift and bob that die away by the end.
-    const k = Math.min(1, introT / INTRO);
-    const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
-    const smooth = (v: number) => v * v * (3 - 2 * v);
-    const approach = 1 - Math.pow(1 - k, 3.4);
-    const rise = smooth(clamp01((k - 0.2) / 0.8));
-    const look = smooth(clamp01((k - 0.08) / 0.92));
-    const life = (1 - k) * (1 - k);
-    const sway = Math.sin(k * 5.2) * 0.55 * life;
-    const bob = Math.sin(k * 7.4 + 0.6) * 0.07 * life;
-    const startPos = [0, 0.85, base.pos[2] + 15];
-    const startAim = [0, 0.95, 0];
-    const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-    const rawPos = [
-      lerp(startPos[0], base.pos[0], approach) + sway,
-      lerp(startPos[1], base.pos[1], rise) + bob,
-      lerp(startPos[2], base.pos[2], approach),
-    ];
-    const rawAim = [
-      lerp(startAim[0], base.aim[0], look) + sway * 0.4,
-      lerp(startAim[1], base.aim[1], look),
-      lerp(startAim[2], base.aim[2], look),
-    ];
-    const pos = orbit(rawPos);
-    const aim = orbit(rawAim);
-    const { f, rgt, up } = basis(pos, aim);
-    return { pos, f, rgt, up, tanHalf: base.tanHalf, aspect };
-  }
-
-  function rayAt(clientX: number, clientY: number) {
-    const cam = camera();
+  function overBell(clientX: number, clientY: number) {
     const rect = canvas.getBoundingClientRect();
     const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ny = 1 - ((clientY - rect.top) / rect.height) * 2;
-    const dir = [0, 1, 2].map((i) => cam.f[i] + cam.rgt[i] * nx * cam.aspect * cam.tanHalf + cam.up[i] * ny * cam.tanHalf);
-    const l = Math.hypot(...dir);
-    return { o: cam.pos, d: dir.map((v) => v / l) };
-  }
-
-  function overBell(clientX: number, clientY: number) {
-    const { o, d: dir } = rayAt(clientX, clientY);
-    // generous ellipsoid around the bell body
-    const c = [0, 0.72, 0];
-    // keep a thumb-sized target even when the bell is small on screen
-    const dist = Math.hypot(o[0] - c[0], o[1] - c[1], o[2] - c[2]);
-    const camNow = camera();
-    const radiusPx = (1.2 / dist / camNow.tanHalf) * (canvas.getBoundingClientRect().height / 2);
-    const grow = Math.min(2.2, Math.max(1, 34 / radiusPx));
-    const s = [1.25 * grow, 0.95 * grow, 1.25 * grow];
-    const oc = [0, 1, 2].map((i) => (o[i] - c[i]) / s[i]);
-    const dd = [0, 1, 2].map((i) => dir[i] / s[i]);
-    const a = dd[0] ** 2 + dd[1] ** 2 + dd[2] ** 2;
-    const b = oc[0] * dd[0] + oc[1] * dd[1] + oc[2] * dd[2];
-    const cc = oc[0] ** 2 + oc[1] ** 2 + oc[2] ** 2 - 1;
-    return b * b - a * cc > 0 && -b > 0;
+    return hitsBell(camera(), nx, ny, rect.height);
   }
 
   /* ------------------------------- input --------------------------------- */
@@ -378,30 +159,13 @@ async function boot() {
 
   function pressDown() {
     audio.unlock();
-    if (held) return;
-    held = true;
-    heldSim = 0;
-    releasePending = false;
+    if (!motion.pressDown()) return;
     audio.press();
     navigator.vibrate?.(8); // a small tap on phones that support it
     dirty = true;
   }
   function pressUp() {
-    if (!held) return;
-    releasePending = true;
-    dirty = true;
-  }
-
-  function ring() {
-    localRing = true;
-    audio.ring();
-    room.ring();
-    vibT = 0;
-    const a = Math.random() * Math.PI * 2;
-    vibDirX = Math.cos(a);
-    vibDirZ = Math.sin(a);
-    impact = 1;
-    dirty = true;
+    if (motion.letGo()) dirty = true;
   }
 
   canvas.addEventListener('pointerdown', (e) => {
@@ -423,7 +187,7 @@ async function boot() {
     px = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     py = ((e.clientY - rect.top) / rect.height) * 2 - 1;
     hovering = overBell(e.clientX, e.clientY);
-    canvas.style.cursor = hovering || held ? 'pointer' : 'default';
+    canvas.style.cursor = hovering || motion.held ? 'pointer' : 'default';
     dirty = true;
   });
   canvas.addEventListener('pointerleave', () => {
@@ -444,18 +208,10 @@ async function boot() {
   canvas.focus({ preventScroll: true });
 
   /* ------------------------------- frame --------------------------------- */
-  await r.compile();
-  r.bakeCaustics(); // one-off: the caustic texture is static
+  await r.ready();
   fadeStart = performance.now() / 1000;
 
   let last = performance.now() / 1000;
-  let aimX = 5;
-  const GROUP = 3 * CTR.pitch + CTR.commaPitch;
-  const digitX = (i: number) => {
-    const g = Math.floor(i / 3);
-    const k = i % 3;
-    return -COUNTER_WIDTH / 2 + g * GROUP + (k + 0.5) * CTR.pitch;
-  };
   let hqPending = false;
   let framesRun = 0;
   let slowFrames = 0;
@@ -485,69 +241,14 @@ async function boot() {
       dirty = true;
     }
 
-    // --- button spring ---
-    if (held) heldSim += dt;
-    if (held && releasePending && heldSim > 0.11) {
-      held = false;
-      releasePending = false;
-      audio.release();
-    }
-    const target = held ? 1 : 0;
-    const k = 2600;
-    const c = 2 * Math.sqrt(k) * 0.78;
-    const steps = Math.max(1, Math.ceil(dt / 0.004));
-    const h = dt / steps;
-    for (let i = 0; i < steps; i++) {
-      pressVel += (k * (target - press) - c * pressVel) * h;
-      press += pressVel * h;
-      if (press > 1) {
-        press = 1;
-        pressVel *= -0.15;
-      }
-      if (press < 0) {
-        press = 0;
-        pressVel *= -0.1;
-      }
-    }
-    // ring when the button bottoms out; a stalled frame must never swallow a tap
-    if ((press > 0.75 || (held && heldSim > 0.07)) && !rung) {
-      rung = true;
-      ring();
-    }
-    if (press < 0.3) rung = false;
-
-    // --- dome vibration ---
-    vibT += dt;
-    impact *= Math.exp(-dt / 0.05);
-    const A = Math.exp(-vibT / 0.7);
-    const osc = Math.sin(2 * Math.PI * 31 * vibT);
-    const osc2 = Math.sin(2 * Math.PI * 47 * vibT + 1.3);
-    const tiltX = (0.0075 * A * osc + 0.002 * A * osc2) * vibDirZ + 0.004 * impact * vibDirZ;
-    const tiltZ = (0.0075 * A * osc + 0.002 * A * osc2) * -vibDirX - 0.004 * impact * vibDirX;
-    const lift = 0.012 * press + 0.004 * A * Math.sin(2 * Math.PI * 58 * vibT);
-    const vib = vibT < 4 ? 0.0045 * A : 0;
-
-    // --- counter ---
-    counter.update(dt);
-    const busy = counter.busy;
-    if (!busy) localRing = false;
-    if (localRing && busy) focusHold = 1.7;
-    else focusHold = Math.max(0, focusHold - dt);
-    const focusTarget = (localRing && busy) || focusHold > 0 ? 1 : 0;
-    const rate = focusTarget > focusT ? 12 : 0.75;
-    focusT += (focusTarget - focusT) * (1 - Math.exp(-rate * dt));
+    motion.step(dt, (t) => {
+      counter.update(t);
+      return counter.busy;
+    });
     if (fade > 0 && introT < INTRO) {
       introT = Math.min(INTRO, introT + Math.min(rawDt, 0.1));
       dirty = true;
     }
-    glowHold = busy ? 0.25 : Math.max(0, glowHold - dt);
-    const glowTarget = busy || glowHold > 0 ? 1 : 0;
-    glowT += (glowTarget - glowT) * (1 - Math.exp(-(glowTarget > glowT ? 16 : 6) * dt));
-    if (glowTarget === 0 && glowT < 0.003) glowT = 0;
-    beamHold = busy ? 0.4 : Math.max(0, beamHold - dt);
-    const beamTarget = busy || beamHold > 0 ? 1 : 0;
-    beamT += (beamTarget - beamT) * (1 - Math.exp(-(beamTarget > beamT ? 14 : 4.5) * dt));
-    if (beamTarget === 0 && beamT < 0.003) beamT = 0;
 
     // --- camera parallax ---
     const sp = 1 - Math.exp(-4 * dt);
@@ -556,16 +257,8 @@ async function boot() {
 
     const active =
       dirty ||
-      held ||
-      press > 0.002 ||
-      Math.abs(pressVel) > 0.01 ||
-      vibT < 4 ||
-      busy ||
-      focusHold > 0 ||
-      beamT > 0 ||
-      glowT > 0 ||
+      motion.moving ||
       introT < INTRO ||
-      Math.abs(focusT) > 0.002 ||
       Math.abs(spx - px) > 0.0005 ||
       Math.abs(spy - py) > 0.0005 ||
       fade < 1;
@@ -574,11 +267,7 @@ async function boot() {
     let settling = false;
     if (!active) {
       if (!hqPending) {
-        // nothing moving: reuse the last image; the dust drifts and the lamp keeps breathing
-        r.frame.patch({ time: timeAcc, breath });
-        const idle = root.createCommandEncoder();
-        r.render(idle, false);
-        idle.submit();
+        r.idle(timeAcc, breath);
         return;
       }
       settling = true; // one last, fully supersampled frame once everything stops
@@ -609,108 +298,33 @@ async function boot() {
       applySceneSize();
     }
 
-    // --- upload ---
-    const cam = camera();
-    // second lamp: behind and just right of the viewer, following the digits that are flipping
-    {
-      const sh = fit(canvasW / canvasH).shift;
-      let sum = 0;
-      let cnt = 0;
-      for (let i = 0; i < DIGITS; i++) {
-        const [o, nn] = counter.state(i);
-        if (o !== nn) {
-          sum += digitX(i) - sh;
-          cnt++;
-        }
-      }
-      if (cnt) {
-        const k = 1 - Math.exp(-6 * dt);
-        aimX += (sum / cnt - aimX) * k;
-      } else if (!counter.busy) {
-        // the window may have changed (rotation): settle onto the ones digit
-        aimX += (digitX(DIGITS - 1) - sh - aimX) * (1 - Math.exp(-3 * dt));
-      }
-    }
-    const fb = fit(canvasW / canvasH);
-    const bf = basis(fb.pos, fb.aim);
-    const lamp = [
-      fb.pos[0] + bf.rgt[0] * 3.4 - bf.f[0] * 3.5 + bf.up[0] * 0.9,
-      fb.pos[1] + bf.rgt[1] * 3.4 - bf.f[1] * 3.5 + bf.up[1] * 0.9,
-      fb.pos[2] + bf.rgt[2] * 3.4 - bf.f[2] * 3.5 + bf.up[2] * 0.9,
-    ];
-    const tgt = [aimX, CTR.y, CTR.z];
-    let ldir = [tgt[0] - lamp[0], tgt[1] - lamp[1], tgt[2] - lamp[2]];
-    const ll = Math.hypot(...ldir);
-    ldir = ldir.map((v) => v / ll);
-    const bellDist = Math.hypot(cam.pos[0], cam.pos[1] - 0.75, cam.pos[2]);
-    const counterDist = Math.hypot(cam.pos[0], cam.pos[1] - CTR.y, cam.pos[2] - CTR.z);
-    const ease = focusT * focusT * (3 - 2 * focusT);
-    const focus = bellDist + (counterDist - bellDist) * ease;
-    // Equal blur at both ends of the rack: the counter softens by exactly as much when the
-    // bell is sharp as the bell softens when the counter is sharp.
-    const BLUR = 8; // px at 1080p
-    const span = Math.max(counterDist - bellDist, 0.5);
-    const cocFar = (BLUR * counterDist) / span;
-    const cocNear = (BLUR * bellDist) / span;
-
-    const slots = Array.from({ length: SLOT_COUNT }, (_, s) => {
-      const g = Math.floor(s / 4);
-      const kk = s - g * 4;
-      if (kk === 3) return d.vec4f(10, 10, 0, 0);
-      const [o, n, th] = counter.state(g * 3 + kk);
-      return d.vec4f(o, n, th, 0);
-    });
-
-    r.frame.write({
-      res: d.vec2f(sceneW, sceneH),
+    // --- draw ---
+    const home = framing(canvasW / canvasH);
+    const flipping = flippingXs((i) => counter.state(i)).map((x) => x - home.shift);
+    r.draw({
       time: timeAcc,
-      focus,
-      camPos: d.vec3f(cam.pos[0], cam.pos[1], cam.pos[2]),
-      tanHalf: cam.tanHalf,
-      camRight: d.vec3f(cam.rgt[0], cam.rgt[1], cam.rgt[2]),
-      press: press,
-      camUp: d.vec3f(cam.up[0], cam.up[1], cam.up[2]),
-      vib,
-      camFwd: d.vec3f(cam.f[0], cam.f[1], cam.f[2]),
-      fade: fade * fade * (3 - 2 * fade),
-      tilt: d.vec2f(tiltX, tiltZ),
-      lift,
-      phase: vibT * 240,
-      cocScale: sceneH / 1080,
-      flipping: busy ? 1 : 0,
-      cshift: fb.shift,
-      glow: glowT * glowT * (3 - 2 * glowT),
-      cocFar,
-      cocNear,
-      bgAmb: 0.0002 + (0.0063 - 0.0002) * ease, // ~2% grey at rest, ~10% while the bell rings
-      aaSamples: settling ? (mobile ? 12 : 24) : 3,
-      spotIn: 0.27, // ~90% sharp: a hair of feather at the rim
-      spotOut: 0.33,
-      spot2Pos: d.vec3f(lamp[0], lamp[1], lamp[2]),
-      spot2Int: beamT * beamT * (3 - 2 * beamT),
-      spot2Dir: d.vec3f(ldir[0], ldir[1], ldir[2]),
-      spot2Tan: 0.15,
       breath,
-      slots,
+      camera: camera(),
+      home,
+      pose: motion.pose,
+      fade,
+      flipping: motion.busy,
+      aimX: motion.aimLamp(dt, flipping, digitX(DIGITS - 1) - home.shift),
+      slots: slotStates((i) => counter.state(i)),
+      still: settling,
     });
-
-    const encoder = root.createCommandEncoder();
-    r.render(encoder);
-    encoder.submit();
   }
   requestAnimationFrame(frame);
 
   if (import.meta.env.DEV) {
     (window as unknown as Record<string, unknown>).__bell = {
-      ring,
+      ring: () => motion.strike(),
       async bench(n = 10, aa = 8, flipping = 0) {
-        r.frame.patch({ aaSamples: aa, flipping });
+        r.tune({ aaSamples: aa, flipping });
         await root.device.queue.onSubmittedWorkDone();
         const t0 = performance.now();
         for (let i = 0; i < n; i++) {
-          const encoder = root.createCommandEncoder();
-          r.render(encoder);
-          encoder.submit();
+          r.redraw();
         }
         await root.device.queue.onSubmittedWorkDone();
         return (performance.now() - t0) / n;
@@ -721,12 +335,10 @@ async function boot() {
       },
       /** per-pass GPU ms, median over n frames (scene = false times an idle frame) */
       async prof(n = 15, aa = 8, flipping = 0, scene = true) {
-        r.frame.patch({ aaSamples: aa, flipping });
+        r.tune({ aaSamples: aa, flipping });
         const rows: Record<string, number>[] = [];
         for (let i = 0; i < n; i++) {
-          const encoder = root.createCommandEncoder();
-          r.render(encoder, scene);
-          encoder.submit();
+          r.redraw(scene);
           await root.device.queue.onSubmittedWorkDone();
           const t = await r.timings(scene);
           if (t) rows.push(t);
