@@ -1292,7 +1292,6 @@ export function createRenderer(
     scene: { texture: d.texture2d(d.f32) },
     dof: { texture: d.texture2d(d.f32) },
     down: { texture: d.texture2d(d.f32) },
-    beam: { texture: d.texture2d(d.f32) },
   });
 
   // Pre-filter to half resolution (a 4x4 tent), so the gather averages smooth pixels, not sparkle.
@@ -1375,8 +1374,7 @@ export function createRenderer(
   // specialised away at transpile time when the flag is false
   const HALATION_ON = opts.halation;
 
-  // full-resolution composite: sharp where in focus, the half-res blur where not, the light
-  // shafts added sharp on top; tone map, vignette
+  // full-resolution composite: sharp where in focus, the half-res blur where not; tone map, vignette
   const postPipeline = root.createRenderPipeline({
     vertex: common.fullScreenTriangle,
     fragment: tgpu.fragmentFn({ in: { uv: d.vec2f }, out: d.vec4f })(({ uv }) => {
@@ -1394,9 +1392,7 @@ export function createRenderer(
         0.25;
       const cocC = cocOf(centre.w, u.focus, u.cocScale);
       const wB = std.smoothstep(0.3, 1.6, cocC);
-      // the light shafts have no depth of their own: they come in sharp, after the defocus
-      const beam = std.textureSampleLevel(compositeLayout.$.beam, linearSampler.$, uv, 0).xyz;
-      let c = centre.xyz + (blurred.xyz - centre.xyz) * wB + beam;
+      let c = centre.xyz + (blurred.xyz - centre.xyz) * wB;
 
       // film: bloom round the brightest highlights, and a faint warm halation round the pool of light.
       // Both read the half-res frame, and only from things nearer than the counter (it is left alone).
@@ -1478,30 +1474,33 @@ export function createRenderer(
   // composite, straight onto the screen (depth-tested against the scene), each with its own defocus.
 
   const MOTES = 130;
-  // resolvedTexture: the scene after resolve. dofTexture: its half-res blur.
-  // beamTexture: the light shafts, kept out of the blur. finalTexture: the finished,
-  // tone-mapped frame (screen format), kept for idle frames.
+  // hdrTexture: the resolved frame plus light shafts. dofTexture: its half-res blur.
+  // finalTexture: the finished, tone-mapped frame (screen format), kept for idle frames.
+  let hdrTexture = makeTarget(4, 4);
+  let hdrRender = hdrTexture.createView('render');
   let downTexture = makeTarget(4, 4);
   let downRender = downTexture.createView('render');
   let downGroup = root.createBindGroup(postLayout, { scene: downTexture });
   let dofTexture = makeTarget(4, 4);
   let dofRender = dofTexture.createView('render');
-  // The light shafts are smooth, so they are marched at half resolution against the
-  // scene depth, then added in the composite with a bilinear upsample.
-  let beamTexture = makeTarget(4, 4);
-  let beamRender = beamTexture.createView('render');
-  let compositeGroup = root.createBindGroup(compositeLayout, {
-    scene: resolvedTexture,
-    dof: dofTexture,
-    down: downTexture,
-    beam: beamTexture,
-  });
+  let compositeGroup = root.createBindGroup(compositeLayout, { scene: hdrTexture, dof: dofTexture, down: downTexture });
+  let hdrGroup = root.createBindGroup(postLayout, { scene: hdrTexture });
   // The cast only satisfies typegpu's literal format type; the texture really is presentationFormat.
   const makeFinal = (width: number, height: number) =>
     root.createTexture({ size: [width, height], format: presentationFormat as 'rgba8unorm' }).$usage('sampled', 'render');
   let finalTexture = makeFinal(4, 4);
   let finalRender = finalTexture.createView('render');
   let finalGroup = root.createBindGroup(postLayout, { scene: finalTexture });
+
+  // The light shafts are smooth, so they are marched at half resolution against the
+  // scene depth, then added back in the blit with a bilinear upsample.
+  let beamTexture = makeTarget(4, 4);
+  let beamRender = beamTexture.createView('render');
+  const blitLayout = tgpu.bindGroupLayout({
+    scene: { texture: d.texture2d(d.f32) },
+    beam: { texture: d.texture2d(d.f32) },
+  });
+  let blitGroup = root.createBindGroup(blitLayout, { scene: resolvedTexture, beam: beamTexture });
 
   const beamPipeline = root.createRenderPipeline({
     vertex: common.fullScreenTriangle,
@@ -1522,6 +1521,17 @@ export function createRenderer(
         light += BULB * beamScatter(ro, rd, depth, seed);
       }
       return d.vec4f(light, 0);
+    }),
+    targets: { format: 'rgba16float' },
+  });
+
+  const blitPipeline = root.createRenderPipeline({
+    vertex: common.fullScreenTriangle,
+    fragment: tgpu.fragmentFn({ in: { uv: d.vec2f }, out: d.vec4f })(({ uv }) => {
+      'use gpu';
+      const base = std.textureSampleLevel(blitLayout.$.scene, linearSampler.$, uv, 0);
+      const beam = std.textureSampleLevel(blitLayout.$.beam, linearSampler.$, uv, 0);
+      return d.vec4f(base.xyz + beam.xyz, base.w);
     }),
     targets: { format: 'rgba16float' },
   });
@@ -1617,6 +1627,10 @@ export function createRenderer(
     beamTexture.destroy();
     beamTexture = makeTarget(Math.max(2, Math.ceil(width / 2)), Math.max(2, Math.ceil(height / 2)));
     beamRender = beamTexture.createView('render');
+    hdrTexture.destroy();
+    hdrTexture = makeTarget(width, height);
+    hdrRender = hdrTexture.createView('render');
+    hdrGroup = root.createBindGroup(postLayout, { scene: hdrTexture });
     downTexture.destroy();
     downTexture = makeTarget(Math.max(2, Math.ceil(width / 2)), Math.max(2, Math.ceil(height / 2)));
     downRender = downTexture.createView('render');
@@ -1624,24 +1638,20 @@ export function createRenderer(
     dofTexture.destroy();
     dofTexture = makeTarget(Math.max(2, Math.ceil(width / 2)), Math.max(2, Math.ceil(height / 2)));
     dofRender = dofTexture.createView('render');
-    compositeGroup = root.createBindGroup(compositeLayout, {
-      scene: resolvedTexture,
-      dof: dofTexture,
-      down: downTexture,
-      beam: beamTexture,
-    });
+    compositeGroup = root.createBindGroup(compositeLayout, { scene: hdrTexture, dof: dofTexture, down: downTexture });
     finalTexture.destroy();
     finalTexture = makeFinal(width, height);
     finalRender = finalTexture.createView('render');
     finalGroup = root.createBindGroup(postLayout, { scene: finalTexture });
     sceneGroup = root.createBindGroup(postLayout, { scene: sceneTexture });
     resolvedGroup = root.createBindGroup(postLayout, { scene: resolvedTexture });
+    blitGroup = root.createBindGroup(blitLayout, { scene: resolvedTexture, beam: beamTexture });
     sceneRender = sceneTexture.createView('render');
     resolvedRender = resolvedTexture.createView('render');
   }
 
   // dev-only GPU timing: one shared timestamp query set, a begin/end pair per pass
-  const PASS_NAMES = ['scene', 'resolve', 'beam', 'down', 'dof', 'post', 'present', 'mote'] as const;
+  const PASS_NAMES = ['scene', 'resolve', 'beam', 'blit', 'down', 'dof', 'post', 'present', 'mote'] as const;
   const querySet =
     import.meta.env.DEV && root.enabledFeatures.has('timestamp-query')
       ? root.createQuerySet('timestamp', 2 * PASS_NAMES.length)
@@ -1657,7 +1667,7 @@ export function createRenderer(
       if (!querySet || !querySet.available) return null;
       querySet.resolve();
       const ts = (await querySet.read()) as bigint[];
-      const first = scene ? 0 : 6; // idle frames start at the present copy
+      const first = scene ? 0 : 7; // idle frames start at the present copy
       // Apple GPUs report begin-of-pass stamps loosely, so attribute each pass as the gap
       // between consecutive end stamps (passes run in order); `total` = first begin -> last end
       const out: Record<string, number> = {};
@@ -1683,6 +1693,7 @@ export function createRenderer(
         dofPipeline.initAsync?.(),
         postPipeline.initAsync(),
         presentPipeline.initAsync?.(),
+        blitPipeline.initAsync?.(),
         beamPipeline.initAsync?.(),
         motePipeline.initAsync?.(),
       ]);
@@ -1694,13 +1705,14 @@ export function createRenderer(
         timed(scenePipeline, 0).with(encoder).withColorAttachment({ view: sceneRender }).draw(3);
         timed(resolvePipeline, 1).with(encoder).with(sceneGroup).withColorAttachment({ view: resolvedRender }).draw(3);
         timed(beamPipeline, 2).with(encoder).with(sceneGroup).withColorAttachment({ view: beamRender }).draw(3);
-        timed(downPipeline, 3).with(encoder).with(resolvedGroup).withColorAttachment({ view: downRender }).draw(3);
-        timed(dofPipeline, 4).with(encoder).with(downGroup).withColorAttachment({ view: dofRender }).draw(3);
-        timed(postPipeline, 5).with(encoder).with(compositeGroup).withColorAttachment({ view: finalRender }).draw(3);
+        timed(blitPipeline, 3).with(encoder).with(blitGroup).withColorAttachment({ view: hdrRender }).draw(3);
+        timed(downPipeline, 4).with(encoder).with(hdrGroup).withColorAttachment({ view: downRender }).draw(3);
+        timed(dofPipeline, 5).with(encoder).with(downGroup).withColorAttachment({ view: dofRender }).draw(3);
+        timed(postPipeline, 6).with(encoder).with(compositeGroup).withColorAttachment({ view: finalRender }).draw(3);
       }
       // every frame: show the finished image, then drift the dust over it
-      timed(presentPipeline, 6).with(encoder).with(finalGroup).withColorAttachment({ view: context }).draw(3);
-      timed(motePipeline, 7)
+      timed(presentPipeline, 7).with(encoder).with(finalGroup).withColorAttachment({ view: context }).draw(3);
+      timed(motePipeline, 8)
         .with(encoder)
         .with(sceneGroup)
         .withColorAttachment({ view: context, loadOp: 'load' })
