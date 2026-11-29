@@ -73,6 +73,7 @@ export const Frame = d.struct({
   spot2Int: d.f32,
   spot2Dir: d.vec3f,
   spot2Tan: d.f32,
+  breath: d.f32, // the lamp's slow drift, about +-1%
   // (old digit, new digit, flap angle, unused) per counter slot
   slots: d.arrayOf(d.vec4f, SLOT_COUNT),
 });
@@ -500,7 +501,7 @@ export function createRenderer(
     'use gpu';
     const u = frame.$;
     // the shaft is inside a cylinder around the vertical axis: skip rays that miss it
-    const rMax = (LAMP_H + 0.5) * u.spotOut;
+    const rMax = (LAMP_H + 0.5) * u.spotOut * 1.8;
     const a = std.dot(rd.xz, rd.xz);
     const b = std.dot(ro.xz, rd.xz);
     const c = std.dot(ro.xz, ro.xz) - rMax * rMax;
@@ -511,14 +512,18 @@ export function createRenderer(
       const t0 = std.max((-b - sq) / a, 0);
       const t1 = std.min((-b + sq) / a, tEnd);
       if (t1 > t0) {
-        const dt = (t1 - t0) / 14;
-        for (let i = 0; i < 14; i++) {
+        // 25 steps over the haze-widened cylinder keeps the step length the 14 over the bare cone had
+        const dt = (t1 - t0) / 25;
+        for (let i = 0; i < 25; i++) {
           const q = ro + rd * (t0 + (d.f32(i) + pxSeed) * dt);
           if (q.y > 0 && q.y < LAMP_H) {
             const tanT = std.length(q.xz) / (LAMP_H - q.y);
             const cone = 1 - std.smoothstep(u.spotIn, u.spotOut, tanT);
             const dens = 0.55 + 0.45 / (1 + q.y * q.y * 0.35); // dust hangs lower
-            acc += cone * dens;
+            // faint haze: dust that hangs round the beam, densest on its axis and reaching
+            // past the rim before it thins away
+            const haze = 0.1 * std.exp(-(tanT * tanT) / 0.14);
+            acc += (cone + haze) * dens;
           }
         }
         acc = acc * dt * 0.02;
@@ -848,9 +853,21 @@ export function createRenderer(
   };
 
   /** A soft, glossy reflection of the bell in the varnished desk: rgb plus coverage. */
-  const deskReflection = (p: d.v3f, r: d.v3f) => {
+  const deskReflection = (p: d.v3f, r0: d.v3f) => {
     'use gpu';
     const u = frame.$;
+    // while the bell rings, the mirror image shivers: a fine, fast ripple in the reflected ray
+    const ph = u.phase;
+    const r = std.normalize(
+      r0 +
+        u.vib *
+          18.0 *
+          d.vec3f(
+            std.sin(p.x * 23.0 + ph) + std.sin(p.z * 31.0 - ph * 1.3),
+            0.0,
+            std.sin(p.z * 27.0 + ph * 0.8) + 0.5 * std.sin(p.x * 19.0 + ph * 0.6),
+          ),
+    );
     let best = d.f32(1);
     let tBest = d.f32(0.04);
     const bc = p - d.vec3f(0, 0.72, 0);
@@ -1269,6 +1286,7 @@ export function createRenderer(
   const compositeLayout = tgpu.bindGroupLayout({
     scene: { texture: d.texture2d(d.f32) },
     dof: { texture: d.texture2d(d.f32) },
+    down: { texture: d.texture2d(d.f32) },
   });
 
   // Pre-filter to half resolution (a 4x4 tent), so the gather averages smooth pixels, not sparkle.
@@ -1346,6 +1364,8 @@ export function createRenderer(
     targets: { format: 'rgba16float' },
   });
 
+  const HALATION = 0.06; // warm glow round the pool of light (half of the original 0.12)
+
   // full-resolution composite: sharp where in focus, the half-res blur where not; tone map, vignette
   const postPipeline = root.createRenderPipeline({
     vertex: common.fullScreenTriangle,
@@ -1365,6 +1385,30 @@ export function createRenderer(
       const cocC = cocOf(centre.w, u.focus, u.cocScale);
       const wB = std.smoothstep(0.3, 1.6, cocC);
       let c = centre.xyz + (blurred.xyz - centre.xyz) * wB;
+
+      // film: bloom round the brightest highlights, and a faint warm halation round the pool of light.
+      // Both read the half-res frame, and only from things nearer than the counter (it is left alone).
+      {
+        const h = d.vec2f(2) / u.res; // one half-res texel
+        const limit = std.length(u.camPos - d.vec3f(0, CTR.y, CTR.z)) - 2.0;
+        let bloom = d.vec3f(0);
+        let halo = d.vec3f(0);
+        for (let j = 0; j < 6; j++) {
+          const a = d.f32(j) * 1.0471976 + 0.3;
+          const dir = d.vec2f(std.cos(a), std.sin(a));
+          const s1 = std.textureSampleLevel(compositeLayout.$.down, linearSampler.$, uv + dir * h * 5.0, 0);
+          const s2 = std.textureSampleLevel(compositeLayout.$.down, linearSampler.$, uv + dir * h * 13.0, 0);
+          bloom += std.max(s1.xyz - 0.8, d.vec3f(0)) * std.select(d.f32(0), d.f32(1), s1.w < limit);
+          bloom += std.max(s2.xyz - 0.8, d.vec3f(0)) * std.select(d.f32(0), d.f32(1), s2.w < limit);
+        }
+        for (let j = 0; j < 8; j++) {
+          const a = d.f32(j) * 0.7853982 + 0.1;
+          const dir = d.vec2f(std.cos(a), std.sin(a));
+          const s3 = std.textureSampleLevel(compositeLayout.$.down, linearSampler.$, uv + dir * h * 26.0, 0);
+          halo += std.max(s3.xyz - 0.25, d.vec3f(0)) * std.select(d.f32(0), d.f32(1), s3.w < limit);
+        }
+        c = c + bloom * (0.5 / 12.0) + halo * d.vec3f(1.0, 0.62, 0.32) * (HALATION / 8.0);
+      }
 
       // soft shoulder so the whites land exactly on paper-white, not clipped
       const over = std.max(c - 0.82, d.vec3f(0));
@@ -1390,12 +1434,27 @@ export function createRenderer(
     targets: { format: presentationFormat },
   });
 
-  // the finished frame is kept; idle frames only copy it to the screen and redraw the motes
+  // The finished frame is kept; idle frames only copy it to the screen and redraw the motes.
+  // The camera's look lives here so it stays alive on idle frames: lateral colour fringing
+  // toward the edges, and the lamp's slow breathing.
   const presentPipeline = root.createRenderPipeline({
     vertex: common.fullScreenTriangle,
     fragment: tgpu.fragmentFn({ in: { uv: d.vec2f }, out: d.vec4f })(({ uv }) => {
       'use gpu';
-      return std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv, 0);
+      const u = frame.$;
+      let c = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv, 0).xyz;
+      {
+        const dir = uv - d.vec2f(0.5);
+        const off = dir * (0.0034 * std.length(dir));
+        c.x = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv + off, 0).x;
+        c.z = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv - off, 0).z;
+      }
+      {
+        // the lamp breathes a hair: only where there is light to breathe
+        const lum = std.dot(c, d.vec3f(0.299, 0.587, 0.114));
+        c = c * (1 + u.breath * std.smoothstep(0.05, 0.45, lum));
+      }
+      return d.vec4f(c, 1);
     }),
     targets: { format: presentationFormat },
   });
@@ -1404,7 +1463,7 @@ export function createRenderer(
   // dust motes: drifting specks that only show where the lamps reach. Drawn after the
   // composite, straight onto the screen (depth-tested against the scene), each with its own defocus.
 
-  const MOTES = 260;
+  const MOTES = 130;
   // hdrTexture: the resolved frame plus light shafts. dofTexture: its half-res blur.
   // finalTexture: the finished, tone-mapped frame (screen format), kept for idle frames.
   let hdrTexture = makeTarget(4, 4);
@@ -1414,7 +1473,7 @@ export function createRenderer(
   let downGroup = root.createBindGroup(postLayout, { scene: downTexture });
   let dofTexture = makeTarget(4, 4);
   let dofRender = dofTexture.createView('render');
-  let compositeGroup = root.createBindGroup(compositeLayout, { scene: hdrTexture, dof: dofTexture });
+  let compositeGroup = root.createBindGroup(compositeLayout, { scene: hdrTexture, dof: dofTexture, down: downTexture });
   let hdrGroup = root.createBindGroup(postLayout, { scene: hdrTexture });
   // The cast only satisfies typegpu's literal format type; the texture really is presentationFormat.
   const makeFinal = (width: number, height: number) =>
@@ -1514,7 +1573,8 @@ export function createRenderer(
       const main = spotLight(p);
       const beam = spot2Cone(p);
       const twinkle = 0.55 + 0.45 * std.sin(t * (0.7 + 1.6 * h3) + id * 5.0);
-      const bright = (main * 0.55 + beam * 1.3) * twinkle * dim;
+      // the ambient dust is half as bright as it was
+      const bright = (main * 0.55 + beam * 1.3) * twinkle * dim * 0.5;
       const warmAmt = beam / std.max(main * 0.55 + beam, 0.0001);
       const tint = BULB;
       const visible = std.select(d.f32(0), d.f32(1), z > 0.6);
@@ -1568,7 +1628,7 @@ export function createRenderer(
     dofTexture.destroy();
     dofTexture = makeTarget(Math.max(2, Math.ceil(width / 2)), Math.max(2, Math.ceil(height / 2)));
     dofRender = dofTexture.createView('render');
-    compositeGroup = root.createBindGroup(compositeLayout, { scene: hdrTexture, dof: dofTexture });
+    compositeGroup = root.createBindGroup(compositeLayout, { scene: hdrTexture, dof: dofTexture, down: downTexture });
     finalTexture.destroy();
     finalTexture = makeFinal(width, height);
     finalRender = finalTexture.createView('render');

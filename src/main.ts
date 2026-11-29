@@ -591,11 +591,13 @@ async function boot() {
       Math.abs(spx - px) > 0.0005 ||
       Math.abs(spy - py) > 0.0005 ||
       fade < 1;
+    // the lamp breathes: two slow, incommensurate swells, about +-1% in all
+    const breath = 0.0075 * Math.sin(timeAcc * 0.31) + 0.0045 * Math.sin(timeAcc * 0.83 + 1.3);
     let settling = false;
     if (!active) {
       if (!hqPending) {
-        // nothing moving: reuse the last image and let only the dust drift
-        r.frame.patch({ time: timeAcc });
+        // nothing moving: reuse the last image; the dust drifts and the lamp keeps breathing
+        r.frame.patch({ time: timeAcc, breath });
         const idle = root.createCommandEncoder();
         r.render(idle, false);
         idle.submit();
@@ -717,6 +719,7 @@ async function boot() {
       spot2Int: beamT * beamT * (3 - 2 * beamT),
       spot2Dir: d.vec3f(ldir[0], ldir[1], ldir[2]),
       spot2Tan: 0.15,
+      breath,
       slots,
     });
 
