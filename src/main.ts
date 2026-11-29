@@ -9,7 +9,6 @@ import {
   GLYPH_CELL_W,
   GLYPH_COLS,
   GLYPH_ROWS,
-  ROWP,
   SLOT_COUNT,
   createRenderer,
 } from './scene';
@@ -106,11 +105,9 @@ async function boot() {
   let press = 0;
   let pressVel = 0;
   let held = false;
-  let heldSince = 0;
   let heldSim = 0; // simulated seconds held: a long frame can't make a tap miss
   let releasePending = false;
   let rung = false;
-  let hover = 0;
   let hovering = false;
 
   // dome vibration
@@ -179,9 +176,6 @@ async function boot() {
   const PITCH = Math.atan2(0.3, 1);
   const DIR = [0, Math.sin(PITCH), Math.cos(PITCH)];
   const HX = COUNTER_WIDTH / 2 + 0.15;
-  // The digits always stay on one line. (The stacked three-row layout still exists in the
-  // shader behind `stack`, but nothing turns it on.)
-  const stacked = (_aspect: number) => false;
   const isPhone = (aspect: number) => aspect < 0.85;
   const PHONE_BELL_FRACTION = 2 / 3; // share of the screen width the bell fills on a phone
   // the bell's silhouette and front edge (not its near corners, which would over-constrain a close camera)
@@ -191,8 +185,8 @@ async function boot() {
     [0, 1.6, 0],
     [0, 0, 0.85],
   ];
-  const ptsFor = (stack: boolean) => {
-    if (!stack) {
+  const ptsFor = (phone: boolean) => {
+    if (!phone) {
       return [
         [-HX, CTR.y + CTR.cardH / 2, CTR.z],
         [HX, CTR.y + CTR.cardH / 2, CTR.z],
@@ -235,13 +229,13 @@ async function boot() {
     const hit = fitCache.get(key);
     if (hit) return hit;
     // tall windows: a wider lens and a closer camera, so the bell isn't dwarfed by the counter
-    const stack = isPhone(aspect);
-    const PTS = ptsFor(stack);
-    const tanHalf = stack
+    const phone = isPhone(aspect);
+    const PTS = ptsFor(phone);
+    const tanHalf = phone
       ? Math.min(0.9, Math.max(0.34, 0.34 * Math.pow(1.78 / aspect, 0.75)))
       : Math.min(1.2, Math.max(0.34, 0.34 * Math.pow(1.78 / aspect, 0.9)));
-    let oy = stack ? 3 : 1.8;
-    let D = stack ? 2.5 : 5;
+    let oy = phone ? 3 : 1.8;
+    let D = phone ? 2.5 : 5;
     const aimZ = -1.5;
     // project every landmark for the current rig; returns the extents in tan-units
     const measure = (oyNow: number, Dnow: number) => {
@@ -279,7 +273,7 @@ async function boot() {
     const finalPos = [0, oy + DIR[1] * D, aimZ + DIR[2] * D];
     // phone: slide the counter left just enough that its last (changing) digits stay in view
     let shift = 0;
-    if (stack) {
+    if (phone) {
       const bf = basis(finalPos, [0, oy, aimZ]);
       const v = [HX - finalPos[0], 0 - finalPos[1], CTR.z - finalPos[2]];
       const zc = v[0] * bf.f[0] + v[1] * bf.f[1] + v[2] * bf.f[2];
@@ -387,7 +381,6 @@ async function boot() {
     audio.unlock();
     if (held) return;
     held = true;
-    heldSince = now;
     heldSim = 0;
     releasePending = false;
     audio.press();
@@ -462,15 +455,11 @@ async function boot() {
   let last = performance.now() / 1000;
   let aimX = 5;
   const GROUP = 3 * CTR.pitch + CTR.commaPitch;
-  let aimY = CTR.y;
-  const digitX = (i: number, stack: boolean) => {
+  const digitX = (i: number) => {
     const g = Math.floor(i / 3);
     const k = i % 3;
-    if (stack) return (k - 1) * CTR.pitch;
     return -COUNTER_WIDTH / 2 + g * GROUP + (k + 0.5) * CTR.pitch;
   };
-  const digitY = (i: number, stack: boolean) =>
-    stack ? CTR.cardH * 0.5 + (2 - Math.floor(i / 3)) * ROWP : CTR.y;
   let hqPending = false;
   let framesRun = 0;
   let slowFrames = 0;
@@ -497,7 +486,6 @@ async function boot() {
     // intro fade once the count is known (or after a grace period)
     if (fade < 1 && (haveCount || now - fadeStart > 1.6)) {
       fade = Math.min(1, fade + Math.min(rawDt, 0.25) / 1.1);
-      dirty = true;
       dirty = true;
     }
 
@@ -565,11 +553,10 @@ async function boot() {
     beamT += (beamTarget - beamT) * (1 - Math.exp(-(beamTarget > beamT ? 14 : 4.5) * dt));
     if (beamTarget === 0 && beamT < 0.003) beamT = 0;
 
-    // --- camera parallax / hover ---
+    // --- camera parallax ---
     const sp = 1 - Math.exp(-4 * dt);
     spx += (px - spx) * sp;
     spy += (py - spy) * sp;
-    hover += ((hovering ? 1 : 0) - hover) * (1 - Math.exp(-10 * dt));
 
     const active =
       dirty ||
@@ -628,27 +615,22 @@ async function boot() {
     const cam = camera();
     // second lamp: behind and just right of the viewer, following the digits that are flipping
     {
-      const stk = stacked(canvasW / canvasH);
       const sh = fit(canvasW / canvasH).shift;
       let sum = 0;
-      let sumY = 0;
       let cnt = 0;
       for (let i = 0; i < DIGITS; i++) {
         const [o, nn] = counter.state(i);
         if (o !== nn) {
-          sum += digitX(i, stk) - sh;
-          sumY += digitY(i, stk);
+          sum += digitX(i) - sh;
           cnt++;
         }
       }
       if (cnt) {
         const k = 1 - Math.exp(-6 * dt);
         aimX += (sum / cnt - aimX) * k;
-        aimY += (sumY / cnt - aimY) * k;
       } else if (!counter.busy) {
-        // layout may have changed (rotation): settle onto the ones digit
-        aimX += (digitX(DIGITS - 1, stk) - sh - aimX) * (1 - Math.exp(-3 * dt));
-        aimY += (digitY(DIGITS - 1, stk) - aimY) * (1 - Math.exp(-3 * dt));
+        // the window may have changed (rotation): settle onto the ones digit
+        aimX += (digitX(DIGITS - 1) - sh - aimX) * (1 - Math.exp(-3 * dt));
       }
     }
     const fb = fit(canvasW / canvasH);
@@ -658,7 +640,7 @@ async function boot() {
       fb.pos[1] + bf.rgt[1] * 3.4 - bf.f[1] * 3.5 + bf.up[1] * 0.9,
       fb.pos[2] + bf.rgt[2] * 3.4 - bf.f[2] * 3.5 + bf.up[2] * 0.9,
     ];
-    const tgt = [aimX, aimY, CTR.z];
+    const tgt = [aimX, CTR.y, CTR.z];
     let ldir = [tgt[0] - lamp[0], tgt[1] - lamp[1], tgt[2] - lamp[2]];
     const ll = Math.hypot(...ldir);
     ldir = ldir.map((v) => v / ll);
@@ -697,9 +679,7 @@ async function boot() {
       lift,
       phase: vibT * 240,
       cocScale: sceneH / 1080,
-      hover,
       flipping: busy ? 1 : 0,
-      stack: stacked(canvasW / canvasH) ? 1 : 0,
       cshift: fb.shift,
       glow: glowT * glowT * (3 - 2 * glowT),
       cocFar,
@@ -720,7 +700,6 @@ async function boot() {
     encoder.submit();
   }
   requestAnimationFrame(frame);
-  void DIGITS;
 
   if (import.meta.env.DEV) {
     (window as unknown as Record<string, unknown>).__bell = {

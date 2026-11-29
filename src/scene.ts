@@ -21,10 +21,6 @@ export const COUNTER_WIDTH = 9 * CTR.pitch + 2 * CTR.commaPitch;
 const HALF_W = COUNTER_WIDTH / 2;
 export const SLOT_COUNT = 11;
 
-// portrait layout: three rows (most significant on top), each a group of three digits
-export const ROWP = CTR.cardH + 0.25; // row pitch
-export const ROW_HALF = 1.5 * CTR.pitch + CTR.commaPitch + 0.1; // half width of one row, comma included
-
 export const GLYPH_CELL_W = 512;
 
 
@@ -58,10 +54,8 @@ export const Frame = d.struct({
   lift: d.f32,
   phase: d.f32,
   cocScale: d.f32,
-  hover: d.f32,
   flipping: d.f32,
   aaSamples: d.f32,
-  stack: d.f32, // (unused: the stacked layout is switched off)
   cocFar: d.f32, // blur strength for things behind the focal plane (px at 1080p per unit)
   cocNear: d.f32, // …and for things in front of it; the two are balanced for bell vs counter
   bgAmb: d.f32, // backdrop level; lifts toward ~10% grey while the bell rings
@@ -137,21 +131,6 @@ const slotAt = (x: number) => {
     k = 3;
   }
   return 4 * g + k;
-};
-
-/**
- * Domain folding for the portrait layout: the counter is authored as one long row, so
- * the stacked layout simply maps each row of the world back into that row's group.
- */
-const foldCounter = (p: d.v3f, stack: number, shift: number) => {
-  'use gpu';
-  let q = d.vec3f(p.x + shift, p.y, p.z);
-  if (stack > 0.5) {
-    const r = std.clamp(std.floor((p.y - (CTR.cardH * 0.5 - ROWP * 0.5)) / ROWP), 0, 2);
-    const g = 2 - r;
-    q = d.vec3f(p.x + (-HALF_W + g * GROUP + 1.5 * CTR.pitch), p.y - r * ROWP + (CTR.y - CTR.cardH * 0.5), p.z);
-  }
-  return q;
 };
 
 /** returns (distance, material). Materials: 4 static top, 5 static bottom, 6 flap */
@@ -337,15 +316,13 @@ export function createRenderer(
   const mapCounter = (p: d.v3f) => {
     'use gpu';
     const u = frame.$;
-    const stk = u.stack > 0.5;
-    const cyc = std.select(CTR.y, CTR.cardH * 0.5 + ROWP, stk);
-    const chy = std.select(CTR.cardH * 0.5 + 0.05, ROWP + CTR.cardH * 0.5 + 0.05, stk);
-    const chx = std.select(HALF_W + 0.1, ROW_HALF + 0.2, stk);
-    const cp = p - d.vec3f(-u.cshift, cyc, CTR.z);
+    const chy = CTR.cardH * 0.5 + 0.05;
+    const chx = HALF_W + 0.1;
+    const cp = p - d.vec3f(-u.cshift, CTR.y, CTR.z);
     const cb = sdRoundBox(cp, d.vec3f(chx, chy, 0.4), 0.001);
     let res = d.vec2f(cb, 4);
     if (cb < 0.25) {
-      const pf = foldCounter(p, u.stack, u.cshift);
+      const pf = d.vec3f(p.x + u.cshift, p.y, p.z);
       const s = slotAt(pf.x);
       const sd = std.clamp(s, 0, 10);
       res = slotMap(pf, sd, u.slots[d.u32(sd)]);
@@ -371,37 +348,6 @@ export function createRenderer(
         k3 * mapBell(p + k3 * eps).x +
         k4 * mapBell(p + k4 * eps).x,
     );
-  };
-
-  const calcNormalCounter = (p: d.v3f, eps: number) => {
-    'use gpu';
-    const k1 = d.vec3f(1, -1, -1);
-    const k2 = d.vec3f(-1, -1, 1);
-    const k3 = d.vec3f(-1, 1, -1);
-    const k4 = d.vec3f(1, 1, 1);
-    return std.normalize(
-      k1 * mapCounter(p + k1 * eps).x +
-        k2 * mapCounter(p + k2 * eps).x +
-        k3 * mapCounter(p + k3 * eps).x +
-        k4 * mapCounter(p + k4 * eps).x,
-    );
-  };
-
-  const shadowBell = (ro: d.v3f, rd: d.v3f, k: number) => {
-    'use gpu';
-    let res = d.f32(1);
-    let t = d.f32(0.03);
-    for (let i = 0; i < 28; i++) {
-      const h = mapBell(ro + rd * t).x;
-      const atten = std.exp(-t * 0.3);
-      res = std.min(res, 1 - (1 - std.min((k * h) / t, 1)) * atten);
-      t += std.clamp(h, 0.02, 0.6);
-      if (res < 0.002 || t > 4.5) {
-        break;
-      }
-    }
-    const r = std.clamp(res, 0, 1);
-    return r * r * (3 - 2 * r);
   };
 
   const shadowCounter = (ro: d.v3f, rd: d.v3f, k: number) => {
@@ -432,20 +378,6 @@ export function createRenderer(
       w *= 0.75;
     }
     return std.clamp(1 - 1.5 * occ, 0, 1);
-  };
-
-  const aoCounter = (p: d.v3f, n: d.v3f) => {
-    'use gpu';
-    let occ = d.f32(0);
-    let w = d.f32(1);
-    for (let i = 1; i < 4; i++) {
-      const h = 0.02 + 0.07 * d.f32(i);
-      const q = p + n * h;
-      const dd = std.min(mapCounter(q).x, q.y);
-      occ += (h - dd) * w;
-      w *= 0.7;
-    }
-    return std.clamp(1 - 2.2 * occ, 0, 1);
   };
 
   // --------------------------------------------------------------------------
@@ -699,7 +631,7 @@ export function createRenderer(
     const fp = (t * 2 * u.tanHalf) / u.res.y; // world size of one pixel here
     let n = d.vec3f(0, 0, 1);
     const v = std.neg(rd);
-    const pf = foldCounter(p, u.stack, u.cshift);
+    const pf = d.vec3f(p.x + u.cshift, p.y, p.z);
     const s = slotAt(pf.x);
     const slot = u.slots[d.u32(s)];
     const kk = s - 4 * std.floor(s / 4);
@@ -839,9 +771,7 @@ export function createRenderer(
       res = 0.66 * ao * contact + 0.38 * sh;
     }
     // the counter board stands on the floor: contact darkening + a soft cast shadow behind it
-    const stk = frame.$.stack > 0.5;
-    const halfW = std.select(HALF_W, ROW_HALF, stk);
-    const dxo = std.max(std.abs(p.x + frame.$.cshift) - halfW, 0);
+    const dxo = std.max(std.abs(p.x + frame.$.cshift) - HALF_W, 0);
     const dzo = std.max(std.abs(p.z - (CTR.z - 0.09)) - 0.12, 0);
     const edge = std.length(d.vec2f(dxo, dzo));
     let occl = 1 - 0.4 * std.exp(-edge * 5.0);
@@ -849,9 +779,8 @@ export function createRenderer(
     const h = KEY_DIR.y * tl;
     const x = p.x + KEY_DIR.x * tl + frame.$.cshift;
     const pen = 0.15 + 0.25 * std.max(h, 0);
-    const top = std.select(CTR.cardH, 3 * CTR.cardH + 2 * (ROWP - CTR.cardH), stk);
-    const sH = std.smoothstep(-0.3, 0.3, h) * (1 - std.smoothstep(top - pen, top + pen, h));
-    const sX = 1 - std.smoothstep(halfW - pen, halfW + pen, std.abs(x));
+    const sH = std.smoothstep(-0.3, 0.3, h) * (1 - std.smoothstep(CTR.cardH - pen, CTR.cardH + pen, h));
+    const sX = 1 - std.smoothstep(HALF_W - pen, HALF_W + pen, std.abs(x));
     occl = occl * (1 - 0.26 * sH * sX);
     const ab = frame.$.bgAmb;
     const litMain = (1 - ab) * std.min(spotLight(p), 1);
@@ -1050,12 +979,10 @@ export function createRenderer(
 
     // --- counter: slab test, then sphere-trace between the faces
     const inv = d.vec3f(1) / (rd + d.vec3f(1e-6));
-    const stk = u.stack > 0.5;
-    const cyc = std.select(CTR.y, CTR.cardH * 0.5 + ROWP, stk);
-    const chy = std.select(CTR.cardH * 0.5 + 0.05, ROWP + CTR.cardH * 0.5 + 0.05, stk);
-    const chx = std.select(HALF_W + 0.1, ROW_HALF + 0.2, stk);
-    const cmin = d.vec3f(-chx - u.cshift, cyc - chy, CTR.z - 0.4);
-    const cmax = d.vec3f(chx - u.cshift, cyc + chy, CTR.z + 0.4);
+    const chy = CTR.cardH * 0.5 + 0.05;
+    const chx = HALF_W + 0.1;
+    const cmin = d.vec3f(-chx - u.cshift, CTR.y - chy, CTR.z - 0.4);
+    const cmax = d.vec3f(chx - u.cshift, CTR.y + chy, CTR.z + 0.4);
     const t1 = (cmin - ro) * inv;
     const t2 = (cmax - ro) * inv;
     const tn = std.min(t1, t2);

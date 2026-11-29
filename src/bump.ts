@@ -7,7 +7,7 @@
  *  - tiny pits and dents
  */
 
-export const BUMP_SIZE = 2048;
+const BUMP_SIZE = 2048;
 export const BUMP_TILE = 2.5; // world units covered by one tile
 
 function mulberry32(a: number) {

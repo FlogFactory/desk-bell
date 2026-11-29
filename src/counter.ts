@@ -38,10 +38,6 @@ export class FlipCounter {
   /** called whenever a flap lands (for the mechanical clack) */
   onLand: (() => void) | null = null;
 
-  get displayed() {
-    return this.value;
-  }
-
   get busy() {
     return this.steps.length > 0 || this.digits.some((d) => d.anim);
   }
