@@ -195,11 +195,8 @@ const DOME_Y = 0.3;
 const FLUTES = 44;
 
 /** returns (distance, material). Materials: 1 dome, 2 engraved base, 3 polished neck + button */
-const bellMap = (p: d.v3f, press: number, tilt: d.v2f, lift: number, fast: number, model: number) => {
+const bellMap = (p: d.v3f, press: number, tilt: d.v2f, lift: number, fast: number) => {
   'use gpu';
-  if (model > 0.5) {
-    return chromeBell(p, press, tilt, lift);
-  }
   // ---- base: wide plinth + engraved tier
   let res = d.vec2f(p.y - 0.3, 2); // lower bound on the base when we are well above it
   if (p.y < 0.55 || fast < 0.5) {
@@ -267,77 +264,6 @@ const bellMap = (p: d.v3f, press: number, tilt: d.v2f, lift: number, fast: numbe
   return res;
 };
 
-/**
- * The alternative model: the classic chrome service bell. A wide glossy black dish, a
- * chrome dome with a stepped rim, and a beaded plunger topped by a flat disc.
- * Materials: 1 chrome dome/rim, 2 black plastic base, 3 plunger (satin chrome).
- */
-const chromeBell = (p: d.v3f, press: number, tilt: d.v2f, lift: number) => {
-  'use gpu';
-  // ---- the black dish: rounded outer edge, a raised shoulder the dome sits on
-  const dish = sdRoundCyl(p - d.vec3f(0, 0.165, 0), BASE_R, 0.165, 0.16);
-  let res = d.vec2f(dish, 2);
-  const shoulder = sdRoundCyl(p - d.vec3f(0, 0.31, 0), 0.94, 0.04, 0.035);
-  if (shoulder < res.x) {
-    res = d.vec2f(shoulder, 2);
-  }
-
-  // ---- the dome rig: tiny tilt + sink as it rings
-  let q = p - d.vec3f(0, 0.34, 0);
-  q = q + d.vec3f(-tilt.y * q.y, tilt.y * q.x - tilt.x * q.z, tilt.x * q.y);
-  q.y += lift;
-
-  // stepped rim: a wide flared band, then a slimmer bead above it (the double line in the photo)
-  const band = sdRoundCyl(q - d.vec3f(0, 0.055, 0), 0.97, 0.055, 0.04);
-  if (band < res.x) {
-    res = d.vec2f(band, 1);
-  }
-  const bead = sdRoundCyl(q - d.vec3f(0, 0.135, 0), 0.915, 0.022, 0.018);
-  if (bead < res.x) {
-    res = d.vec2f(bead, 1);
-  }
-
-  // the dome itself: a tall, nearly hemispherical shell
-  const e = (std.length(q / d.vec3f(0.9, 1.08, 0.9)) - 1) * 0.9;
-  const dome = std.max(e, 0.13 - q.y);
-  if (dome < res.x) {
-    res = d.vec2f(dome, 1);
-  }
-
-  // ---- the plunger, travelling with the press
-  const topY = 1.08;
-  if (q.y > 0.95) {
-    const dy = press * 0.085;
-    // short collar where it leaves the dome
-    const collar = sdRoundCyl(q - d.vec3f(0, topY, 0), 0.1, 0.02, 0.012);
-    if (collar < res.x) {
-      res = d.vec2f(collar, 3);
-    }
-    // the beaded barrel: a stack of rings, radius modulated along its height
-    const by = q.y - (topY + 0.16 - dy);
-    const beadR = 0.084 + 0.02 * std.cos(by * 52);
-    const barrel = std.max((std.length(q.xz) - beadR) * 0.75, std.abs(by) - 0.115);
-    if (barrel < res.x) {
-      res = d.vec2f(barrel, 3);
-    }
-    // pin and the flat button disc
-    const pin = sdRoundCyl(q - d.vec3f(0, topY + 0.3 - dy, 0), 0.028, 0.04, 0.01);
-    if (pin < res.x) {
-      res = d.vec2f(pin, 3);
-    }
-    const cap = sdRoundCyl(q - d.vec3f(0, topY + 0.35 - dy, 0), 0.135, 0.02, 0.014);
-    if (cap < res.x) {
-      res = d.vec2f(cap, 3);
-    }
-  } else {
-    const bound = 1.04 - q.y; // never reaches zero while q.y <= 0.95
-    if (bound < res.x) {
-      res = d.vec2f(bound, 3);
-    }
-  }
-  return res;
-};
-
 /* -------------------------------------------------------------------------- */
 /*  Pipeline factory                                                           */
 /* -------------------------------------------------------------------------- */
@@ -348,9 +274,8 @@ export function createRenderer(
   presentationFormat: GPUTextureFormat,
   glyphAtlas: ImageBitmap,
   bumpMap: ImageBitmap,
-  opts: { photons: number; model?: number },
+  opts: { photons: number },
 ) {
-  const MODEL = opts.model ?? 0; // 0 = antique brass, 1 = chrome call bell
   const CAU_PH = opts.photons; // photons per side (fewer on phones)
   const frame = root.createUniform(Frame);
 
@@ -404,7 +329,7 @@ export function createRenderer(
     const bb = std.length(p - d.vec3f(0, 0.72, 0)) - 1.62;
     let res = d.vec2f(bb, 1);
     if (bb < 1.6) {
-      res = bellMap(p, u.press, u.tilt, u.lift, 0, MODEL);
+      res = bellMap(p, u.press, u.tilt, u.lift, 0);
     }
     return res;
   };
@@ -703,39 +628,8 @@ export function createRenderer(
     return std.normalize(n + pert * strength);
   };
 
-  /** chrome call bell: mirror chrome plus glossy black plastic */
-  const shadeChrome = (p: d.v3f, rd: d.v3f, mat: number, t: number) => {
-    'use gpu';
-    const u = frame.$;
-    const eps = 0.0006 + 0.0004 * t;
-    const n = calcNormalBell(p, eps);
-    const v = std.neg(rd);
-    const nv = std.clamp(std.dot(n, v), 0, 1);
-    const r = std.reflect(rd, n);
-    const ao = aoBell(p, n);
-    let col = d.vec3f(0);
-    if (mat > 1.5 && mat < 2.5) {
-      // black plastic: a deep, glossy dielectric. Mostly reflection, almost no diffuse.
-      const fres = 0.05 + 0.95 * std.pow(1 - nv, 5);
-      const env = reflectedRadiance(p, r, 0.05);
-      col = env * fres * 1.5 * (0.45 + 0.55 * ao) + d.vec3f(0.006) * (0.5 + 0.5 * n.y) * ao;
-    } else {
-      // chrome: near-mirror, neutral
-      const f0 = d.vec3f(0.9, 0.915, 0.93);
-      const fres = f0 + (d.vec3f(1) - f0) * std.pow(1 - nv, 5);
-      const rough = std.select(d.f32(0.0), d.f32(0.1), mat > 2.5);
-      const env = reflectedRadiance(p, r, rough);
-      col = env * fres * 1.25 * (0.4 + 0.6 * ao);
-    }
-    const ab = u.bgAmb;
-    return col * (d.vec3f(ab) + BULB * ((1 - ab) * spotLight(p)));
-  };
-
   const shadeBell = (p: d.v3f, rd: d.v3f, mat: number, t: number) => {
     'use gpu';
-    if (MODEL > 0.5) {
-      return shadeChrome(p, rd, mat, t);
-    }
     const u = frame.$;
     const eps = 0.0005 + 0.0004 * t;
     let n = calcNormalBell(p, eps);
@@ -1025,7 +919,7 @@ export function createRenderer(
     let hit = false;
     let mat = d.f32(0);
     for (let i = 0; i < 56; i++) {
-      const m = bellMap(o + rd * t, 0, d.vec2f(0, 0), 0, 1, MODEL); // the bell at rest
+      const m = bellMap(o + rd * t, 0, d.vec2f(0, 0), 0, 1); // the bell at rest
       if (m.x < 0.002) {
         hit = true;
         mat = m.y;
@@ -1144,7 +1038,7 @@ export function createRenderer(
         if (tb > tbEnd) {
           break;
         }
-        const r = bellMap(ro + rd * tb, u.press, u.tilt, u.lift, 1, MODEL);
+        const r = bellMap(ro + rd * tb, u.press, u.tilt, u.lift, 1);
         if (r.x < 0.0004 + 0.00025 * tb) {
           tHit = tb;
           mat = r.y;
