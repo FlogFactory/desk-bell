@@ -269,13 +269,18 @@ const bellMap = (p: d.v3f, press: number, tilt: d.v2f, lift: number, fast: numbe
 /*  Pipeline factory                                                           */
 /* -------------------------------------------------------------------------- */
 
+// phones: fewer photons to splat, and no halation pass, so it stays smooth
+export function renderOptions(mobile: boolean) {
+  return { photons: mobile ? 1536 : 3072, halation: !mobile };
+}
+
 export function createRenderer(
   root: Awaited<ReturnType<typeof tgpu.init>>,
   context: GPUCanvasContext,
   presentationFormat: GPUTextureFormat,
   glyphAtlas: ImageBitmap,
   bumpMap: ImageBitmap,
-  opts: { photons: number },
+  opts: { photons: number; halation: boolean },
 ) {
   const CAU_PH = opts.photons; // photons per side (fewer on phones)
   const frame = root.createUniform(Frame);
