@@ -1,11 +1,11 @@
-import tgpu, { common, d } from 'typegpu';
+import tgpu, { common } from 'typegpu';
 import { BellAudio } from './audio';
 import { DIGITS, FlipCounter } from './counter';
 import { RingMotion } from './motion';
 import { Room } from './room';
 import { makeBrassBump } from './bump';
-import { basis, cameraAt, framing, hitsBell } from './camera';
-import { BELL, CTR, GLYPHS, GLYPH_CELL_W, GLYPH_COLS, GLYPH_ROWS, digitX, flippingXs, slotStates } from './layout';
+import { cameraAt, framing, hitsBell } from './camera';
+import { GLYPHS, GLYPH_CELL_W, GLYPH_COLS, GLYPH_ROWS, digitX, flippingXs, slotStates } from './layout';
 import { createRenderer, renderOptions } from './scene';
 
 const canvas = document.getElementById('stage') as HTMLCanvasElement;
@@ -208,8 +208,7 @@ async function boot() {
   canvas.focus({ preventScroll: true });
 
   /* ------------------------------- frame --------------------------------- */
-  await r.compile();
-  r.bakeCaustics(); // one-off: the caustic texture is static
+  await r.ready();
   fadeStart = performance.now() / 1000;
 
   let last = performance.now() / 1000;
@@ -268,11 +267,7 @@ async function boot() {
     let settling = false;
     if (!active) {
       if (!hqPending) {
-        // nothing moving: reuse the last image; the dust drifts and the lamp keeps breathing
-        r.frame.patch({ time: timeAcc, breath });
-        const idle = root.createCommandEncoder();
-        r.render(idle, false);
-        idle.submit();
+        r.idle(timeAcc, breath);
         return;
       }
       settling = true; // one last, fully supersampled frame once everything stops
@@ -303,72 +298,21 @@ async function boot() {
       applySceneSize();
     }
 
-    // --- upload ---
-    const cam = camera();
-    const pose = motion.pose;
-    const fb = framing(canvasW / canvasH);
-    // second lamp: behind and just right of the viewer, following the digits that are flipping
-    const flipping = flippingXs((i) => counter.state(i)).map((x) => x - fb.shift);
-    const aimX = motion.aimLamp(dt, flipping, digitX(DIGITS - 1) - fb.shift);
-    const bf = basis(fb.pos, fb.aim);
-    const lamp = [
-      fb.pos[0] + bf.rgt[0] * 3.4 - bf.f[0] * 3.5 + bf.up[0] * 0.9,
-      fb.pos[1] + bf.rgt[1] * 3.4 - bf.f[1] * 3.5 + bf.up[1] * 0.9,
-      fb.pos[2] + bf.rgt[2] * 3.4 - bf.f[2] * 3.5 + bf.up[2] * 0.9,
-    ];
-    const tgt = [aimX, CTR.y, CTR.z];
-    let ldir = [tgt[0] - lamp[0], tgt[1] - lamp[1], tgt[2] - lamp[2]];
-    const ll = Math.hypot(...ldir);
-    ldir = ldir.map((v) => v / ll);
-    const bellDist = Math.hypot(cam.pos[0], cam.pos[1] - BELL.midY, cam.pos[2]);
-    const counterDist = Math.hypot(cam.pos[0], cam.pos[1] - CTR.y, cam.pos[2] - CTR.z);
-    const ease = pose.focus;
-    const focus = bellDist + (counterDist - bellDist) * ease;
-    // Equal blur at both ends of the rack: the counter softens by exactly as much when the
-    // bell is sharp as the bell softens when the counter is sharp.
-    const BLUR = 8; // px at 1080p
-    const span = Math.max(counterDist - bellDist, 0.5);
-    const cocFar = (BLUR * counterDist) / span;
-    const cocNear = (BLUR * bellDist) / span;
-
-    const slots = slotStates((i) => counter.state(i)).map(([o, n, th]) => d.vec4f(o, n, th, 0));
-
-    r.frame.write({
-      res: d.vec2f(sceneW, sceneH),
+    // --- draw ---
+    const home = framing(canvasW / canvasH);
+    const flipping = flippingXs((i) => counter.state(i)).map((x) => x - home.shift);
+    r.draw({
       time: timeAcc,
-      focus,
-      camPos: d.vec3f(cam.pos[0], cam.pos[1], cam.pos[2]),
-      tanHalf: cam.tanHalf,
-      camRight: d.vec3f(cam.rgt[0], cam.rgt[1], cam.rgt[2]),
-      press: pose.press,
-      camUp: d.vec3f(cam.up[0], cam.up[1], cam.up[2]),
-      vib: pose.vib,
-      camFwd: d.vec3f(cam.f[0], cam.f[1], cam.f[2]),
-      fade: fade * fade * (3 - 2 * fade),
-      tilt: d.vec2f(pose.tilt[0], pose.tilt[1]),
-      lift: pose.lift,
-      phase: pose.phase,
-      cocScale: sceneH / 1080,
-      flipping: motion.busy ? 1 : 0,
-      cshift: fb.shift,
-      glow: pose.glow,
-      cocFar,
-      cocNear,
-      bgAmb: 0.0002 + (0.0063 - 0.0002) * ease, // ~2% grey at rest, ~10% while the bell rings
-      aaSamples: settling ? (mobile ? 12 : 24) : 3,
-      spotIn: 0.27, // ~90% sharp: a hair of feather at the rim
-      spotOut: 0.33,
-      spot2Pos: d.vec3f(lamp[0], lamp[1], lamp[2]),
-      spot2Int: pose.beam,
-      spot2Dir: d.vec3f(ldir[0], ldir[1], ldir[2]),
-      spot2Tan: 0.15,
       breath,
-      slots,
+      camera: camera(),
+      home,
+      pose: motion.pose,
+      fade,
+      flipping: motion.busy,
+      aimX: motion.aimLamp(dt, flipping, digitX(DIGITS - 1) - home.shift),
+      slots: slotStates((i) => counter.state(i)),
+      still: settling,
     });
-
-    const encoder = root.createCommandEncoder();
-    r.render(encoder);
-    encoder.submit();
   }
   requestAnimationFrame(frame);
 
@@ -376,13 +320,11 @@ async function boot() {
     (window as unknown as Record<string, unknown>).__bell = {
       ring: () => motion.strike(),
       async bench(n = 10, aa = 8, flipping = 0) {
-        r.frame.patch({ aaSamples: aa, flipping });
+        r.tune({ aaSamples: aa, flipping });
         await root.device.queue.onSubmittedWorkDone();
         const t0 = performance.now();
         for (let i = 0; i < n; i++) {
-          const encoder = root.createCommandEncoder();
-          r.render(encoder);
-          encoder.submit();
+          r.redraw();
         }
         await root.device.queue.onSubmittedWorkDone();
         return (performance.now() - t0) / n;
@@ -393,12 +335,10 @@ async function boot() {
       },
       /** per-pass GPU ms, median over n frames (scene = false times an idle frame) */
       async prof(n = 15, aa = 8, flipping = 0, scene = true) {
-        r.frame.patch({ aaSamples: aa, flipping });
+        r.tune({ aaSamples: aa, flipping });
         const rows: Record<string, number>[] = [];
         for (let i = 0; i < n; i++) {
-          const encoder = root.createCommandEncoder();
-          r.render(encoder, scene);
-          encoder.submit();
+          r.redraw(scene);
           await root.device.queue.onSubmittedWorkDone();
           const t = await r.timings(scene);
           if (t) rows.push(t);
