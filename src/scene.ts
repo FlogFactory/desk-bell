@@ -512,14 +512,16 @@ export function createRenderer(
       const t0 = std.max((-b - sq) / a, 0);
       const t1 = std.min((-b + sq) / a, tEnd);
       if (t1 > t0) {
-        const dt = (t1 - t0) / 14;
-        for (let i = 0; i < 14; i++) {
+        // 25 steps over the haze-widened cylinder keeps the step length the 14 over the bare cone had
+        const dt = (t1 - t0) / 25;
+        for (let i = 0; i < 25; i++) {
           const q = ro + rd * (t0 + (d.f32(i) + pxSeed) * dt);
           if (q.y > 0 && q.y < LAMP_H) {
             const tanT = std.length(q.xz) / (LAMP_H - q.y);
             const cone = 1 - std.smoothstep(u.spotIn, u.spotOut, tanT);
             const dens = 0.55 + 0.45 / (1 + q.y * q.y * 0.35); // dust hangs lower
-            // faint haze: dust that hangs round the beam, thickest at its edge, thinning outward
+            // faint haze: dust that hangs round the beam, densest on its axis and reaching
+            // past the rim before it thins away
             const haze = 0.1 * std.exp(-(tanT * tanT) / 0.14);
             acc += (cone + haze) * dens;
           }
