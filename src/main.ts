@@ -70,6 +70,7 @@ async function boot() {
   // phones: fewer pixels, a smaller texture and a lighter bake, so it stays smooth
   const mobile =
     matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) < 700;
+  const dbg = defaultDebug(mobile); // debug panel state (also holds the quality knobs it exposes)
   const [atlas, bump] = await Promise.all([makeGlyphAtlas(), makeBrassBump(mobile ? 512 : 1024)]);
   const r = createRenderer(root, context, format, atlas, bump, { photons: mobile ? 1536 : 3072 });
 
@@ -147,7 +148,7 @@ async function boot() {
 
   function applySceneSize() {
     const pixels = canvasW * canvasH;
-    const budget = mobile ? 1.5e6 : 3.2e6;
+    const budget = dbg.cap * 1e6;
     const s = Math.min(1, Math.sqrt(budget / pixels));
     ssaa = s * renderScale;
     const w = Math.max(2, Math.round(canvasW * ssaa));
@@ -483,14 +484,11 @@ async function boot() {
   let fastFrames = 0;
   let timeAcc = 0;
 
-  const dbg = defaultDebug();
   const panel = createDebugPanel({
     state: dbg,
     onChange: () => {
-      if (!dbg.adaptive && dbg.scale !== renderScale) {
-        renderScale = dbg.scale;
-        applySceneSize();
-      }
+      if (!dbg.adaptive) renderScale = dbg.scale;
+      applySceneSize();
       dirty = true;
     },
     replayIntro: () => {
@@ -731,7 +729,7 @@ async function boot() {
       cocFar,
       cocNear,
       bgAmb: 0.0002 + (0.0063 - 0.0002) * ease, // ~2% grey at rest, ~10% while the bell rings
-      aaSamples: !dbg.aa ? 1 : settling ? (mobile ? 12 : 24) : 3,
+      aaSamples: settling ? (mobile ? 12 : 24) : dbg.edge,
       spotIn: 0.27, // ~90% sharp: a hair of feather at the rim
       spotOut: 0.33,
       spot2Pos: d.vec3f(lamp[0], lamp[1], lamp[2]),

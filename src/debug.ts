@@ -10,20 +10,22 @@ export interface DebugState {
   beam: boolean; // volumetric light shafts
   motes: boolean; // dust motes
   dof: boolean; // depth-of-field blur
-  aa: boolean; // edge supersampling
+  edge: number; // supersamples per edge pixel while things move (1 = off)
+  cap: number; // pixel budget in millions: the scene is drawn at most this large
   force: boolean; // render every frame, even when nothing moves (so the fps is the real cost)
   adaptive: boolean; // let the renderer lower its resolution when frames run slow
   scale: number; // render scale, 0.4 – 1
 }
 
-export const defaultDebug = (): DebugState => ({
+export const defaultDebug = (mobile: boolean): DebugState => ({
   shadow: true,
   reflect: true,
   caustic: true,
   beam: true,
   motes: true,
   dof: true,
-  aa: true,
+  edge: 3,
+  cap: mobile ? 1.5 : 5,
   force: false,
   adaptive: true,
   scale: 1,
@@ -47,7 +49,6 @@ const FEATURES: [keyof DebugState, string][] = [
   ['beam', 'light shafts'],
   ['motes', 'dust motes'],
   ['dof', 'depth of field'],
-  ['aa', 'edge supersampling'],
 ];
 
 // (the Workers typings shadow Element.append, so go through appendChild)
@@ -103,6 +104,32 @@ export function createDebugPanel(o: Options) {
   add(root, sep);
   row('force', 'render every frame');
   row('adaptive', 'adaptive resolution');
+
+  const numberRow = (key: 'edge' | 'cap', label: string, min: number, max: number, step: number, hint: string) => {
+    const l = document.createElement('label');
+    l.style.cssText = 'display:flex;gap:6px;align-items:center;margin-top:2px';
+    const text = document.createElement('span');
+    text.style.cssText = 'min-width:2.6em;text-align:right';
+    const r = document.createElement('input');
+    r.type = 'range';
+    r.min = String(min);
+    r.max = String(max);
+    r.step = String(step);
+    r.value = String(o.state[key]);
+    r.style.cssText = 'flex:1;min-width:0';
+    r.title = hint;
+    const show = () => (text.textContent = Number(r.value).toFixed(step < 1 ? 1 : 0));
+    show();
+    r.addEventListener('input', () => {
+      o.state[key] = Number(r.value);
+      show();
+      o.onChange();
+    });
+    add(l, label, r, text);
+    add(root, l);
+  };
+  numberRow('edge', 'edge samples', 1, 8, 1, 'supersamples on edges while moving (the old default was 5)');
+  numberRow('cap', 'pixel cap MP', 1, 6, 0.2, 'largest scene size in megapixels (the old default was 4.6)');
 
   const scaleRow = document.createElement('label');
   scaleRow.style.cssText = 'display:flex;gap:6px;align-items:center;margin-top:2px';
