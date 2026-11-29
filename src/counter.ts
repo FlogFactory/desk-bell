@@ -52,13 +52,15 @@ export class FlipCounter {
     });
   }
 
-  /** Count up to `n`, one step at a time. */
+  /** Count up to `n`, one step at a time; going down (a rejected ring) is a single flip. */
   to(n: number) {
     if (n === this.value) return;
     const gap = n - this.value;
     if (gap > 0 && gap <= 40) {
       for (let v = this.value + 1; v <= n; v++) this.steps.push(v);
     } else {
+      // never climb through queued numbers that have since been taken back
+      if (gap < 0) this.steps = this.steps.filter((v) => v < n);
       this.steps.push(n);
     }
     this.value = n;

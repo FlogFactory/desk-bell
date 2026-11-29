@@ -1,6 +1,7 @@
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it, vi } from 'vitest';
 import { CLIENT_RINGS_PER_SEC, ROOM_RINGS_PER_SEC } from '../src/worker';
+import type { RoomMessage } from '../src/protocol';
 
 const origin = 'https://bell.test';
 
@@ -17,7 +18,7 @@ async function openSocket(ip: string) {
   const r = await exports.default.fetch(`${origin}/ws`, { headers: { Upgrade: 'websocket', 'CF-Connecting-IP': ip } });
   expect(r.status).toBe(101);
   const ws = r.webSocket!;
-  const messages: Array<{ c: number; id?: string; from?: string }> = [];
+  const messages: RoomMessage[] = [];
   ws.addEventListener('message', (e) => messages.push(JSON.parse(e.data as string)));
   ws.accept();
   return { ws, messages };

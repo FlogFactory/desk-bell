@@ -1,7 +1,7 @@
 import tgpu, { common, d } from 'typegpu';
 import { BellAudio } from './audio';
 import { DIGITS, FlipCounter } from './counter';
-import { Net } from './net';
+import { Room } from './room';
 import { makeBrassBump } from './bump';
 import {
   COUNTER_WIDTH,
@@ -73,33 +73,26 @@ async function boot() {
 
   const audio = new BellAudio();
   const counter = new FlipCounter();
-  const net = new Net();
+  const room = new Room();
   counter.onLand = () => audio.flap();
 
   /* -------------------------------- state -------------------------------- */
-  let localCount = 0;
   let haveCount = false;
   let fade = 0;
   let fadeStart = -1;
 
-  net.onCount = (c, from) => {
-    if (haveCount && from && from !== net.id && c > localCount) {
-      audio.remote(from); // someone else rang: a distant ding from their direction
-    }
-    if (!haveCount) {
+  room.onCount = (n, known) => {
+    if (known && !haveCount) {
       haveCount = true;
-      localCount = c;
-      counter.set(c);
-      countLabel.textContent = String(c);
-      return;
+      counter.set(n); // the first word from the Room: jump there, don't count up from zero
+    } else {
+      counter.to(n);
     }
-    if (c > localCount) {
-      localCount = c;
-      counter.to(c);
-      countLabel.textContent = String(c);
-    }
+    countLabel.textContent = String(n);
   };
-  void net.start();
+  // someone else rang: a distant ding from their direction
+  room.onRemoteRing = (from) => audio.remote(from);
+  void room.start();
 
   // button spring
   let press = 0;
@@ -396,10 +389,7 @@ async function boot() {
   function ring() {
     localRing = true;
     audio.ring();
-    localCount += 1;
-    counter.to(localCount);
-    countLabel.textContent = String(localCount);
-    net.ring();
+    room.ring();
     vibT = 0;
     const a = Math.random() * Math.PI * 2;
     vibDirX = Math.cos(a);
