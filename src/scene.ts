@@ -913,9 +913,8 @@ export function createRenderer(
     const dr = std.length(p.xz);
     let res = d.f32(1.04);
     if (dr < 3.8) {
-      // The dome's soft shadow and the contact darkening hugging its base, in closed form:
-      // the lamp is nearly overhead, so the shadow is a soft blob nudged away from the light.
-      // traced soft shadow toward the lamp: a penumbra that widens away from the bell
+      // The dome's soft shadow, traced toward the lamp (a penumbra that widens away from the bell),
+      // plus the contact darkening hugging its base.
       let sh = d.f32(1);
       if (dr < 2.6) {
         const toLamp = std.normalize(d.vec3f(0, LAMP_H, 0) - p);
@@ -1459,8 +1458,8 @@ export function createRenderer(
   });
 
   // --------------------------------------------------------------------------
-  // dust motes: drifting specks that only show where the lamps reach. Drawn additively
-  // over the resolved frame (depth-tested against the scene), then blurred by the DOF.
+  // dust motes: drifting specks that only show where the lamps reach. Drawn after the
+  // composite, straight onto the screen (depth-tested against the scene), each with its own defocus.
 
   const MOTES = 130;
   // hdrTexture: the resolved frame plus light shafts. dofTexture: its half-res blur.
@@ -1474,6 +1473,7 @@ export function createRenderer(
   let dofRender = dofTexture.createView('render');
   let compositeGroup = root.createBindGroup(compositeLayout, { scene: hdrTexture, dof: dofTexture, down: downTexture });
   let hdrGroup = root.createBindGroup(postLayout, { scene: hdrTexture });
+  // The cast only satisfies typegpu's literal format type; the texture really is presentationFormat.
   const makeFinal = (width: number, height: number) =>
     root.createTexture({ size: [width, height], format: presentationFormat as 'rgba8unorm' }).$usage('sampled', 'render');
   let finalTexture = makeFinal(4, 4);
@@ -1688,7 +1688,7 @@ export function createRenderer(
     },
     /** `scene` false = idle frame: reuse the last resolved image and only redraw the motes */
     bakeCaustics,
-    render(encoder: ReturnType<typeof root.createCommandEncoder>, scene = true, motes = true) {
+    render(encoder: ReturnType<typeof root.createCommandEncoder>, scene = true) {
       if (scene) {
         timed(scenePipeline, 0).with(encoder).withColorAttachment({ view: sceneRender }).draw(3);
         timed(resolvePipeline, 1).with(encoder).with(sceneGroup).withColorAttachment({ view: resolvedRender }).draw(3);
@@ -1704,7 +1704,7 @@ export function createRenderer(
         .with(encoder)
         .with(sceneGroup)
         .withColorAttachment({ view: context, loadOp: 'load' })
-        .draw(6, motes ? MOTES : 0);
+        .draw(6, MOTES);
     },
   };
 }
