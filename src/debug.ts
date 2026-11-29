@@ -25,7 +25,7 @@ export const defaultDebug = (mobile: boolean): DebugState => ({
   motes: true,
   dof: true,
   edge: 3,
-  cap: mobile ? 1.5 : 5,
+  cap: mobile ? 1.5 : 4.6,
   force: false,
   adaptive: true,
   scale: 1,
