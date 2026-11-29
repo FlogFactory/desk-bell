@@ -814,12 +814,6 @@ export function createRenderer(
     const ink = d.vec3f(0.92, 0.92, 0.94) * (1 + grain * 1.6 + mottle); // white print
     let albedo = std.mix(paper, ink, inkAmt);
     albedo = std.mix(d.vec3f(0.07, 0.07, 0.08), albedo, faceAmt);
-    // years of use: the black rubs through to grey along the card edges, dust settles on the faces
-    const edgeD = std.min(std.min(uv.x, 1 - uv.x) * CTR.cardW, std.min(uv.y, 1 - uv.y) * CTR.cardH);
-    const rub = (1 - std.smoothstep(0.0, 0.06, edgeD)) * (0.4 + 0.6 * vnoise(uv * d.vec2f(60, 90) + d.vec2f(s * 3.0, 1.0)));
-    const dustT = 0.7 * vnoise(uv * d.vec2f(25, 40) + d.vec2f(s * 9.0, 2.0)) + 0.3 * vnoise(uv * 140.0);
-    albedo = albedo + d.vec3f(0.05, 0.05, 0.052) * rub * (1 - inkAmt) * faceAmt;
-    albedo = albedo + d.vec3f(0.012) * std.max(dustT - 0.3, 0) * (1 - inkAmt) * faceAmt;
 
     // the hinge seam, antialiased against the pixel footprint
     const aa = std.max(fp, 0.0005);
@@ -960,15 +954,8 @@ export function createRenderer(
     const u = frame.$;
     const vv = p - u.camPos;
     const view = vv / std.length(vv);
-    // melamine: a smooth laminate with a very fine speckle, and a bloom of settled dust
-    const vdist = std.length(vv);
-    const fpz = (vdist * 2 * u.tanHalf) / u.res.y / std.max(std.abs(view.y), 0.03);
-    const speckFade = 1 - std.smoothstep(0.004, 0.02, fpz);
-    const speck = vnoise(p.xz * 70.0) - 0.5 + 0.5 * (vnoise(p.xz * 160.0 + d.vec2f(7.3, 1.9)) - 0.5);
-    const dust = 0.6 * vnoise(p.xz * 2.3) + 0.4 * vnoise(p.xz * 9.0 + d.vec2f(3.1, 8.7)) - 0.5;
-    const wearMul = 1 + 0.045 * speck * speckFade + 0.06 * dust;
     let col =
-      d.vec3f(ab * 1.04 * 0.82) + BULB * (litMain + litBulb) * (res * 0.82 * occl) * FLOOR_ALBEDO * wearMul + BULB * cs * inGrid;
+      d.vec3f(ab * 1.04 * 0.82) + BULB * (litMain + litBulb) * (res * 0.82 * occl) * FLOOR_ALBEDO + BULB * cs * inGrid;
 
     // a glossy, blurred reflection of the bell, strongest at grazing angles
     if (dr < 4.5 && litMain > 0.002) {
@@ -1446,8 +1433,8 @@ export function createRenderer(
   });
 
   // The finished frame is kept; idle frames only copy it to the screen and redraw the motes.
-  // The camera's film look lives here so it stays alive on idle frames: lateral colour fringing
-  // toward the edges, a live grain, and the lamp's slow breathing.
+  // The camera's look lives here so it stays alive on idle frames: lateral colour fringing
+  // toward the edges, and the lamp's slow breathing.
   const presentPipeline = root.createRenderPipeline({
     vertex: common.fullScreenTriangle,
     fragment: tgpu.fragmentFn({ in: { uv: d.vec2f }, out: d.vec4f })(({ uv }) => {
@@ -1459,12 +1446,6 @@ export function createRenderer(
         const off = dir * (0.0034 * std.length(dir));
         c.x = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv + off, 0).x;
         c.z = std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv - off, 0).z;
-        // grain: new every 1/24 s, two uniform samples summed so it is soft-edged
-        const px = uv * u.res;
-        const f = std.floor(u.time * 24.0);
-        const n = hash21(px + d.vec2f(f * 37.1, f * 17.3)) + hash21(px * 1.7 + d.vec2f(f * 11.9, f * 53.7)) - 1.0;
-        const lum0 = std.dot(c, d.vec3f(0.299, 0.587, 0.114));
-        c = c + d.vec3f(n * 0.045 * std.smoothstep(0.004, 0.09, lum0));
       }
       {
         // the lamp breathes a hair: only where there is light to breathe
@@ -1481,7 +1462,7 @@ export function createRenderer(
   // over the resolved frame (depth-tested against the scene), then blurred by the DOF.
 
   const MOTES = 260;
-  const PUFFS = 36; // dust shaken off the desk (28) and specks lifted off the brass (8) when it is struck
+  const PUFFS = 22; // dust shaken off the desk (14) and specks lifted off the brass (8) when it is struck
   // hdrTexture: the resolved frame plus light shafts. dofTexture: its half-res blur.
   // finalTexture: the finished, tone-mapped frame (screen format), kept for idle frames.
   let hdrTexture = makeTarget(4, 4);
@@ -1561,6 +1542,7 @@ export function createRenderer(
       let rad = 0.006 + 0.009 * h4 * h4;
       let life = d.f32(1);
       let puff = d.f32(0);
+      let pgain = d.f32(1);
       if (id >= MOTES) {
         // a strike: dust jumps off the desk round the base, and a few specks lift off the brass
         puff = 1;
@@ -1570,13 +1552,15 @@ export function createRenderer(
         const g3 = hash11(kk * 7.3 + 5.0);
         const age = std.max(u.strike - 0.02 - g3 * 0.05, 0);
         const ang = g1 * 6.2831853;
-        if (kk < 28) {
+        if (kk < 14) {
+          pgain = 0.65;
           const out = 1.22 + 0.12 * g2 + (0.5 + 1.1 * g3) * (1 - std.exp(-age * 2.4));
           const up = 0.03 + (0.15 + 0.45 * g2) * (1 - std.exp(-age * 1.4));
           p = d.vec3f(std.cos(ang) * out, up, std.sin(ang) * out);
           rad = 0.05 + 0.07 * (1 - std.exp(-age * 1.2)); // puffs swell as they thin out
           life = std.smoothstep(0.0, 0.06, age) * (1 - std.smoothstep(0.3, 1.5 + g3, age));
         } else {
+          pgain = 1.3;
           const out = 0.62 + 0.18 * g2 + 0.12 * (1 - std.exp(-age * 0.8));
           const up = 0.75 + 0.7 * g3 + 0.55 * (1 - std.exp(-age * 0.9));
           p = d.vec3f(std.cos(ang) * out, up, std.sin(ang) * out);
@@ -1615,7 +1599,7 @@ export function createRenderer(
       const main = spotLight(p);
       const beam = spot2Cone(p);
       const twinkle = 0.55 + 0.45 * std.sin(t * (0.7 + 1.6 * h3) + id * 5.0);
-      const gain = std.select(d.f32(1), d.f32(1.3), puff > 0.5);
+      const gain = pgain;
       const bright = (main * 0.55 + beam * 1.3) * std.select(twinkle, d.f32(1), puff > 0.5) * dim * life * gain;
       const warmAmt = beam / std.max(main * 0.55 + beam, 0.0001);
       const tint = BULB;
