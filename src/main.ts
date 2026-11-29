@@ -11,6 +11,7 @@ import {
   GLYPH_ROWS,
   SLOT_COUNT,
   createRenderer,
+  renderOptions,
 } from './scene';
 
 const canvas = document.getElementById('stage') as HTMLCanvasElement;
@@ -69,7 +70,7 @@ async function boot() {
   const mobile =
     matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) < 700;
   const [atlas, bump] = await Promise.all([makeGlyphAtlas(), makeBrassBump(mobile ? 512 : 1024)]);
-  const r = createRenderer(root, context, format, atlas, bump, { photons: mobile ? 1536 : 3072 });
+  const r = createRenderer(root, context, format, atlas, bump, renderOptions(mobile));
 
   const audio = new BellAudio();
   const counter = new FlipCounter();
@@ -217,7 +218,12 @@ async function boot() {
     return { f, rgt, up };
   }
 
+  // Past 16:9 the extra width is only extra room: keep the 16:9 framing (same distance, same
+  // vertical view) so the bell never swells to fill an ultrawide window, and the sides show more studio.
+  const WIDE_MAX = 16 / 9;
+
   function fit(aspect: number) {
+    if (aspect > WIDE_MAX) return fit(WIDE_MAX);
     const key = Math.round(aspect * 200);
     const hit = fitCache.get(key);
     if (hit) return hit;
@@ -261,7 +267,7 @@ async function boot() {
         oy = Math.min(12, Math.max(0, oy + ((m.minY + m.maxY) / 2) * m.zavg * 0.45));
       }
       const m = measure(oy, D);
-      if (m.maxX <= tanHalf * aspect * 0.97 && (m.maxY - m.minY) / 2 <= tanHalf * 0.9) break;
+      if (m.maxX <= tanHalf * aspect * 0.97 && (m.maxY - m.minY) / 2 <= tanHalf * (phone ? 0.9 : 0.7)) break;
     }
     const finalPos = [0, oy + DIR[1] * D, aimZ + DIR[2] * D];
     // phone: slide the counter left just enough that its last (changing) digits stay in view
@@ -563,11 +569,13 @@ async function boot() {
       Math.abs(spx - px) > 0.0005 ||
       Math.abs(spy - py) > 0.0005 ||
       fade < 1;
+    // the lamp breathes: two slow, incommensurate swells, about +-1% in all
+    const breath = 0.0075 * Math.sin(timeAcc * 0.31) + 0.0045 * Math.sin(timeAcc * 0.83 + 1.3);
     let settling = false;
     if (!active) {
       if (!hqPending) {
-        // nothing moving: reuse the last image and let only the dust drift
-        r.frame.patch({ time: timeAcc });
+        // nothing moving: reuse the last image; the dust drifts and the lamp keeps breathing
+        r.frame.patch({ time: timeAcc, breath });
         const idle = root.createCommandEncoder();
         r.render(idle, false);
         idle.submit();
@@ -675,13 +683,14 @@ async function boot() {
       cocFar,
       cocNear,
       bgAmb: 0.0002 + (0.0063 - 0.0002) * ease, // ~2% grey at rest, ~10% while the bell rings
-      aaSamples: settling ? (mobile ? 12 : 24) : mobile ? 3 : 5,
+      aaSamples: settling ? (mobile ? 12 : 24) : 3,
       spotIn: 0.27, // ~90% sharp: a hair of feather at the rim
       spotOut: 0.33,
       spot2Pos: d.vec3f(lamp[0], lamp[1], lamp[2]),
       spot2Int: beamT * beamT * (3 - 2 * beamT),
       spot2Dir: d.vec3f(ldir[0], ldir[1], ldir[2]),
       spot2Tan: 0.15,
+      breath,
       slots,
     });
 
