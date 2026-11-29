@@ -2,7 +2,6 @@ import tgpu, { common, d } from 'typegpu';
 import { BellAudio } from './audio';
 import { DIGITS, FlipCounter } from './counter';
 import { Net } from './net';
-import { createDebugPanel, defaultDebug } from './debug';
 import { makeBrassBump } from './bump';
 import {
   COUNTER_WIDTH,
@@ -70,7 +69,6 @@ async function boot() {
   // phones: fewer pixels, a smaller texture and a lighter bake, so it stays smooth
   const mobile =
     matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) < 700;
-  const dbg = defaultDebug(mobile); // debug panel state (also holds the quality knobs it exposes)
   const [atlas, bump] = await Promise.all([makeGlyphAtlas(), makeBrassBump(mobile ? 512 : 1024)]);
   const r = createRenderer(root, context, format, atlas, bump, { photons: mobile ? 1536 : 3072 });
 
@@ -148,7 +146,7 @@ async function boot() {
 
   function applySceneSize() {
     const pixels = canvasW * canvasH;
-    const budget = dbg.cap * 1e6;
+    const budget = mobile ? 1.5e6 : 4.6e6;
     const s = Math.min(1, Math.sqrt(budget / pixels));
     ssaa = s * renderScale;
     const w = Math.max(2, Math.round(canvasW * ssaa));
@@ -484,27 +482,10 @@ async function boot() {
   let fastFrames = 0;
   let timeAcc = 0;
 
-  const panel = createDebugPanel({
-    state: dbg,
-    onChange: () => {
-      if (!dbg.adaptive) renderScale = dbg.scale;
-      applySceneSize();
-      dirty = true;
-    },
-    replayIntro: () => {
-      introT = 0;
-      dirty = true;
-    },
-    size: () => `${sceneW}×${sceneH}`,
-    scale: () => renderScale,
-  });
-
   let paused = false; // dev: freeze the loop while benchmarking
   function frame() {
     requestAnimationFrame(frame);
     if (paused) return;
-    panel.tick();
-    if (dbg.force) dirty = true;
     now = performance.now() / 1000;
     const rawDt = now - last;
     const dt = Math.min(rawDt, 1 / 20);
@@ -616,7 +597,7 @@ async function boot() {
         // nothing moving: reuse the last image and let only the dust drift
         r.frame.patch({ time: timeAcc });
         const idle = root.createCommandEncoder();
-        r.render(idle, false, dbg.motes);
+        r.render(idle, false);
         idle.submit();
         return;
       }
@@ -629,7 +610,7 @@ async function boot() {
 
     // --- adaptive resolution ---
     framesRun++;
-    if (!dbg.adaptive || settling || framesRun < 90) {
+    if (settling || framesRun < 90) {
       // compile stalls and the one-off high-quality frame must not lower the resolution
     } else if (rawDt > 0.028 && rawDt < 0.25) {
       slowFrames++;
@@ -720,7 +701,7 @@ async function boot() {
       tilt: d.vec2f(tiltX, tiltZ),
       lift,
       phase: vibT * 240,
-      cocScale: dbg.dof ? sceneH / 1080 : 0,
+      cocScale: sceneH / 1080,
       hover,
       flipping: busy ? 1 : 0,
       stack: stacked(canvasW / canvasH) ? 1 : 0,
@@ -729,22 +710,19 @@ async function boot() {
       cocFar,
       cocNear,
       bgAmb: 0.0002 + (0.0063 - 0.0002) * ease, // ~2% grey at rest, ~10% while the bell rings
-      aaSamples: settling ? (mobile ? 12 : 24) : dbg.edge,
+      aaSamples: settling ? (mobile ? 12 : 24) : 3,
       spotIn: 0.27, // ~90% sharp: a hair of feather at the rim
       spotOut: 0.33,
       spot2Pos: d.vec3f(lamp[0], lamp[1], lamp[2]),
       spot2Int: beamT * beamT * (3 - 2 * beamT),
       spot2Dir: d.vec3f(ldir[0], ldir[1], ldir[2]),
       spot2Tan: 0.15,
-      dbg: d.vec4f(dbg.shadow ? 1 : 0, dbg.reflect ? 1 : 0, dbg.caustic ? 1 : 0, 0),
-      dbg2: d.vec4f(dbg.beam ? 1 : 0, 0, 0, 0),
       slots,
     });
 
     const encoder = root.createCommandEncoder();
-    r.render(encoder, true, dbg.motes);
+    r.render(encoder);
     encoder.submit();
-    panel.sceneFrame();
   }
   requestAnimationFrame(frame);
   void DIGITS;

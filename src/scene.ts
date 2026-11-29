@@ -73,8 +73,6 @@ export const Frame = d.struct({
   spot2Int: d.f32,
   spot2Dir: d.vec3f,
   spot2Tan: d.f32,
-  dbg: d.vec4f, // debug panel switches (1 = on): floor shadow, floor reflection, caustics, unused
-  dbg2: d.vec4f, // x: beam shafts
   // (old digit, new digit, flap angle, unused) per counter slot
   slots: d.arrayOf(d.vec4f, SLOT_COUNT),
 });
@@ -904,7 +902,7 @@ export function createRenderer(
       // the lamp is nearly overhead, so the shadow is a soft blob nudged away from the light.
       // traced soft shadow toward the lamp: a penumbra that widens away from the bell
       let sh = d.f32(1);
-      if (dr < 2.6 && frame.$.dbg.x > 0.5) {
+      if (dr < 2.6) {
         const toLamp = std.normalize(d.vec3f(0, LAMP_H, 0) - p);
         // a big soft lamp: wide penumbra, so the shadow reads as a gentle pool of darkness
         sh = shadowBellSoft(p + d.vec3f(0, 0.004, 0), toLamp);
@@ -941,10 +939,10 @@ export function createRenderer(
     const vv = p - u.camPos;
     const view = vv / std.length(vv);
     let col =
-      d.vec3f(ab * 1.04 * 0.82) + BULB * (litMain + litBulb) * (res * 0.82 * occl) * FLOOR_ALBEDO + BULB * cs * inGrid * frame.$.dbg.z;
+      d.vec3f(ab * 1.04 * 0.82) + BULB * (litMain + litBulb) * (res * 0.82 * occl) * FLOOR_ALBEDO + BULB * cs * inGrid;
 
     // a glossy, blurred reflection of the bell, strongest at grazing angles
-    if (dr < 4.5 && litMain > 0.002 && frame.$.dbg.y > 0.5) {
+    if (dr < 4.5 && litMain > 0.002) {
       const rr = d.vec3f(view.x, -view.y, view.z);
       const fres = 0.05 + 0.95 * std.pow(1 - rr.y, 5);
       const refl = deskReflection(p, rr);
@@ -1449,12 +1447,9 @@ export function createRenderer(
       const depth = std.min(std.textureSampleLevel(postLayout.$.scene, linearSampler.$, uv, 0).w, 48);
       const px = uv * u.res;
       const seed = std.fract(52.9829189 * std.fract(0.06711056 * px.x + 0.00583715 * px.y));
-      let light = d.vec3f(0);
-      if (u.dbg2.x > 0.5) {
-        light = BULB * beamMain(ro, rd, depth, seed);
-        if (u.spot2Int > 0.002) {
-          light += BULB * beamScatter(ro, rd, depth, seed);
-        }
+      let light = BULB * beamMain(ro, rd, depth, seed);
+      if (u.spot2Int > 0.002) {
+        light += BULB * beamScatter(ro, rd, depth, seed);
       }
       return d.vec4f(light, 0);
     }),
