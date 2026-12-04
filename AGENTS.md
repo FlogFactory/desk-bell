@@ -122,3 +122,7 @@ command to run.
 - Keep the change to what the issue asks for; add no dependencies or commands that do not
   already exist.
 - List the commands you ran and their results.
+- End the description with a `## Harness notes` section: what in the Factory's harness got in
+  your way in this session (a command the sandbox refused, a tool that failed, a skill or
+  instruction you had to work around, a step you retried), one bullet each, or `None.` The
+  factory's weekly harness review collects these.
