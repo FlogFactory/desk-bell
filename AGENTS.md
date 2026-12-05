@@ -5,7 +5,7 @@ split-flap counter behind it ticks up. The count is shared: one global Durable O
 Cloudflare holds it and fans it out over hibernatable WebSockets, so every visitor sees
 and hears everyone else's rings. Live at https://desk-bell.firedyoung.workers.dev/.
 
-`CONTEXT.md` is the glossary: Ring, Room, Visitor, Count, Pending ring. Read it before
+`GLOSSARY.md` is the glossary: Ring, Room, Visitor, Count, Pending ring. Read it before
 naming anything, and use its words — the code already does.
 
 ## Commands
@@ -107,6 +107,26 @@ command to run.
 - Dev-only affordances stay behind `import.meta.env.DEV` (e.g. `window.__bell.prof`,
   `replayIntro`, `info`).
 
+## Sessions
+
+<!-- Keep this section as is: these are the Factory's instructions to every session. -->
+
+- Sessions run in a sandbox that can write only inside the worktree and `$TMPDIR`. Never write to `/tmp` (it fails with "Operation not permitted"); pipe output instead, or use `$TMPDIR`.
+- Read an issue with `gh issue view` and `--json title,body,labels,comments`. With `--comments` alone, `gh` prints only the comments when its output is piped, so an issue without comments reads as empty.
+- The worktree is a shallow clone of the default branch. Before reading history (`git log`, `git blame`, `git log -S`), run `git fetch --unshallow --filter=blob:none origin`; past file contents then load on demand.
+
+## How to work
+
+<!-- Keep this section as is: it hooks the Factory's skills into plans. -->
+
+- **Plans name the skill the build follows.**
+  - A bug: `diagnosing-bugs`. The plan includes the reproduction command, its failing output, and the ranked hypotheses.
+  - New or changed behaviour: `tdd`. The plan names the seams under test.
+  - A new module or a changed interface: `codebase-design`, and only then.
+- Write the pull request with `file-pr`.
+- Use the terms in `GLOSSARY.md` if the repo has one. If your change adds a domain term, add it there in the same PR, in the format the `domain-modeling` skill gives.
+- Read the ADRs in `docs/adr/` that touch the area you're changing. If your change contradicts one, say so in the plan and the PR. Add an ADR only for a decision that is hard to reverse, surprising without context, and the result of a real trade-off.
+
 ## Deployment
 
 - Push to `main` builds and deploys through GitHub Actions: `npm ci`, `npm run typecheck`,
@@ -118,11 +138,17 @@ command to run.
 
 ## Pull requests
 
-- One issue per pull request, referencing it with `Fixes #N`.
+<!-- Keep this section as is: it is how the owner and the weekly harness review read your work. -->
+
+- One issue per PR. Reference the issue (`Fixes #N`) in the description.
+- `main` is protected: a PR needs an approving review from the owner, who merges.
+- To show a screenshot in the description or a comment, commit the image and embed it:
+  - Commit it and push it, on the PR branch if it belongs on `main`. A one-off verification screenshot doesn't belong there: commit it on top of the repo's `factory-assets` branch, which is never merged, under a folder named for the issue, and push that branch.
+    - If `git ls-remote --exit-code --heads origin factory-assets` finds nothing, create the branch: with your PR work committed, `git switch --orphan factory-assets`, commit only the image under the issue's folder, then `git push -u origin factory-assets`. Otherwise `git fetch origin factory-assets`, `git switch -c factory-assets FETCH_HEAD`, and commit on top.
+  - Embed it as `![alt](https://github.com/<owner>/<repo>/raw/<commit sha>/<path>)`, pinned to the commit SHA, not a branch name.
+  - Don't use `raw.githubusercontent.com` URLs or `gh … --attach`: neither works with the session's App token in a private repo.
+  - Images show only to viewers signed in to GitHub, in a browser; email notifications don't show them.
+- End the description with a `## Harness notes` section: what in the Factory's harness got in your way in this session (a command the sandbox refused, a tool that failed, a skill or instruction you had to work around, a step you retried), one bullet each, or `None.` The factory's weekly harness review collects these.
 - Keep the change to what the issue asks for; add no dependencies or commands that do not
   already exist.
 - List the commands you ran and their results.
-- End the description with a `## Harness notes` section: what in the Factory's harness got in
-  your way in this session (a command the sandbox refused, a tool that failed, a skill or
-  instruction you had to work around, a step you retried), one bullet each, or `None.` The
-  factory's weekly harness review collects these.
