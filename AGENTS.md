@@ -10,7 +10,8 @@ naming anything, and use its words — the code already does.
 
 ## Commands
 
-Node 22 (the version CI pins) and npm; `package-lock.json` is committed.
+Node 22.23 or newer (CI pins 22; `package.json` engines enforces the floor) and npm;
+`package-lock.json` is committed.
 
 - `npm install` — dependencies (first time only).
 - `npm run dev` — Vite dev server with the Worker and its Durable Object running locally;
