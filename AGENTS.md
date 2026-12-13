@@ -32,13 +32,22 @@ commands — there is no lint or format script.
 - `index.html` — the only page: the `<canvas id="stage">`, a hidden `#count` live region
   for screen readers, and the no-WebGPU message. All styling is inline.
 - `src/main.ts` — browser boot: the WebGPU guard, `tgpu.init`, the digits' glyph atlas,
-  mobile detection, the camera rig, input, the `Room` connection and the dev-only
-  `window.__bell` hooks.
+  mobile detection, the camera rig's per-browser state, input, the `Room` connection and
+  the dev-only `window.__bell` hooks.
+- `src/layout.ts` — where things stand in the world: the `CTR` board and `BELL` geometry,
+  `SLOT_COUNT`, the digit glyph atlas grid, and `slotStates` / `flippingXs`. Plain numbers,
+  read by the shaders, the camera and the frame loop.
 - `src/scene.ts` — the whole renderer in TypeGPU: uniforms, SDF geometry, the split-flap
   digits, the brass surface, caustics and post. Exports the counter's geometry constants,
   `renderOptions(mobile)` and `createRenderer(...)`.
 - `src/counter.ts` — `FlipCounter`, the split-flap state machine (digit values, flip
   timing, carry cascade) and `digitsOf`.
+- `src/camera.ts` — the camera rig: `framing` for any window shape, the opening fly-in and
+  parallax in `cameraAt`, and `hitsBell` for hit testing. Pure.
+- `src/motion.ts` — `RingMotion`: what the bell and its lights do over time after a press,
+  from the button's spring and the dome's vibration to the focus rack and the lamp.
+- `src/look.ts` — how a moment looks: `look(moment)` turns a `Moment` into the numbers the
+  shaders read. Pure.
 - `src/audio.ts` — `BellAudio`, the bell synthesised from inharmonic modes, not a sample.
 - `src/bump.ts` — the procedural brass micro-surface, baked once into a tileable normal map.
 - `src/room.ts` — `Room` and `Tally`, the visitor's side of the Room: the socket (or HTTP
@@ -50,9 +59,11 @@ commands — there is no lint or format script.
   `GET /api/count`, `POST /api/ring` and `GET /ws`; owns the count and the rate limits
   (`CLIENT_RINGS_PER_SEC`, `ROOM_RINGS_PER_SEC`).
 - `src/limiter.ts` — `RateLimiter` (sliding window) and `clientKey` (IPv4 as-is, IPv6 by /64).
-- `test/` — Vitest, five files: `worker.test.ts` (the worker through
-  `exports.default.fetch`), `room.test.ts` (`Tally`), `counter.test.ts` (`FlipCounter`),
-  `limiter.test.ts`, `scene.test.ts`.
+- `test/` — Vitest, one file per module: `worker.test.ts` (the worker through
+  `exports.default.fetch`), `room.test.ts` (`Tally`) and `room-wiring.test.ts` (`Room`'s
+  socket and HTTP fallback against a fake socket), `counter.test.ts` (`FlipCounter`),
+  `layout.test.ts`, `camera.test.ts`, `motion.test.ts` (`RingMotion`), `look.test.ts`,
+  `limiter.test.ts`, `scene.test.ts`, and `meta.test.ts` (the social card in `index.html`).
 - `cloudflare.config.ts` and `wrangler.jsonc` — the worker's config, read by different
   tools (`cf` for `npm run deploy`; `@cloudflare/vitest-plugin` and editors for the other).
   Keep them in step: name, entrypoint, compatibility date, the `BELL` binding, the sqlite
