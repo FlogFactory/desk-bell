@@ -30,8 +30,8 @@ jobs:
 
   deploy:
     needs: test
-    # only main deploys; a pull request stops after the test job
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # `needs` already stops this on a failed test; the ref stops it on a pull request
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
