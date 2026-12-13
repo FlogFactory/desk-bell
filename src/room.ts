@@ -116,7 +116,9 @@ export class Room {
       this.publish();
       if (from !== undefined) this.onRemoteRing(from);
     };
-    ws.onopen = () => (this.retry = 0);
+    ws.onopen = () => {
+      this.retry = 0;
+    };
     ws.onclose = () => {
       this.ws = null;
       this.tally.disconnected();
