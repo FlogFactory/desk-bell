@@ -19,7 +19,9 @@ async function openSocket(ip: string) {
   expect(r.status).toBe(101);
   const ws = r.webSocket!;
   const messages: RoomMessage[] = [];
-  ws.addEventListener('message', (e) => messages.push(JSON.parse(e.data as string)));
+  ws.addEventListener('message', (e) => {
+    messages.push(JSON.parse(e.data as string));
+  });
   ws.accept();
   return { ws, messages };
 }
