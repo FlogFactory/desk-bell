@@ -23,9 +23,9 @@ Node 22.23 or newer (CI pins 22; `package.json` engines enforces the floor) and 
 - `npm run deploy` — build and deploy to Cloudflare with the `cf` CLI; needs Cloudflare
   credentials. CI does this on push to `main`.
 
-Run `npm run typecheck` and `npm test` before opening a pull request: they are the same
-two checks `.github/workflows/deploy.yml` runs before deploying. These are the only
-commands — there is no lint or format script.
+CI runs `npm run typecheck` and `npm test` on every pull request (`.github/workflows/ci.yml`),
+and runs both again on `main` before deploying. These are the only commands — there is no
+lint or format script.
 
 ## Layout
 
@@ -141,8 +141,9 @@ command to run.
 
 ## Deployment
 
-- Push to `main` builds and deploys through GitHub Actions: `npm ci`, `npm run typecheck`,
-  `npm test`, then `npm run deploy` with the `CLOUDFLARE_API_TOKEN` and
+- A pull request runs `npm ci`, `npm run typecheck` and `npm test`. Nothing deploys.
+- A push to `main` runs the same `test` job, and only if it passes, the `deploy` job:
+  `npm ci`, then `npm run deploy` with the `CLOUDFLARE_API_TOKEN` and
   `CLOUDFLARE_ACCOUNT_ID` secrets.
 - `npm run deploy` is the manual equivalent and needs the same credentials.
 - Static assets are served as an SPA with fallback; the worker runs first on `/api/*` and
